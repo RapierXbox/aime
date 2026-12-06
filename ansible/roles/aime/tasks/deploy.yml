@@ -18,6 +18,13 @@
     dest: "{{ aime.app_dir }}/.env"
     mode: "0600"
 
+- name: Create Dirs
+  ansible.builtin.file:
+    path: /opt/aime/deploy/caddy
+    state: directory
+    owner: deploy
+    mode: '0644'
+
 - name: Render the caddyfile
   ansible.builtin.template:
     src: opt/aime/deploy/caddy/Caddyfile.j2

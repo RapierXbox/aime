@@ -1,0 +1,5 @@
+ansible_host: slowpi
+aime_host:
+  wg:
+    manage: false
+    address: "172.16.67.3"

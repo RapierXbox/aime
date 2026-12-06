@@ -1,6 +1,6 @@
-version: '3'
+version: "3"
 
-dotenv: ['.env', 'deployables/backend/.env']
+dotenv: [".env", "deployables/backend/.env"]
 
 vars:
   COMPOSE: docker compose --env-file .env -f deploy/compose/docker-compose.yml
@@ -87,7 +87,7 @@ tasks:
           exit 1
         fi
         printf ' \033[32m\u2713 all required dev tools installed :) \033[0m\n'
-  
+
   env:
     desc: "create local .env files from .env.example (if they dont already exist)"
     cmds:
@@ -121,23 +121,26 @@ tasks:
     desc: "run the tauri + vite desktop app"
     dir: deployables/frontend
     cmds: [pnpm tauri dev]
-  
+
   # docker stack
   db:up:
     desc: "start only postgres in docker"
-    cmds: ['{{.COMPOSE}} up -d db']
-  
+    cmds: ["{{.COMPOSE}} up -d db"]
+
   db:down:
     desc: "stop postgres"
-    cmds: ['{{.COMPOSE}} stop db']
+    cmds: ["{{.COMPOSE}} stop db"]
 
   up:
     desc: "build and start the full stack in docker"
-    cmds: ['{{.COMPOSE}} up -d --build']
+    cmds: ["{{.COMPOSE}} up -d --build"]
 
   up:local:
     desc: "db + backend with the api on localhost:8080 (demo/dev; BACKEND=onnx needs ./models)"
-    cmds: ['{{.COMPOSE}} -f deploy/compose/docker-compose.local.yml up -d --build db backend']
+    cmds:
+      [
+        "{{.COMPOSE}} -f deploy/compose/docker-compose.local.yml up -d --build db backend",
+      ]
 
   demo:
     desc: "embed a few texts and rerank a query against the running api, prints similarities"
@@ -151,21 +154,21 @@ tasks:
 
   down:
     desc: "stop and remove stack"
-    cmds: ['{{.COMPOSE}} down']
+    cmds: ["{{.COMPOSE}} down"]
 
   logs:
     desc: "tail stack logs"
-    cmds: ['{{.COMPOSE}} logs -f']
+    cmds: ["{{.COMPOSE}} logs -f"]
 
   ps:
     desc: "show stack status"
-    cmds: ['{{.COMPOSE}} ps']
+    cmds: ["{{.COMPOSE}} ps"]
 
   # quality
   build:
     desc: "compile the backend binary"
     dir: deployables/backend
-    sources: ['**/*.go', go.mod, go.sum]
+    sources: ["**/*.go", go.mod, go.sum]
     generates: [bin/aime-server]
     cmds: [go build -o bin/aime-server ./cmd/server]
 
@@ -204,13 +207,14 @@ tasks:
   fmt:check:ts:
     desc: Check that frontend ts is formatted properly
     dir: deployables/frontend
+    cmd: pnpx prettier
 
   fmt:check:rs:
     desc: Check that frontend ts is formatted properly
     dir: deployables/frontend/src-tauri
     cmds: [cargo fmt --check]
 
-  fmt:check: 
+  fmt:check:
     desc: Check Code is formatted properly
     deps: [fmt:check:frontend, fmt:check:backend]
 
@@ -220,24 +224,31 @@ tasks:
     cmds: [go fmt ./...]
 
   fmt:check:backend:
-      dir: deployables/backend
-      desc: Check that the Backend is formatted properly
-      cmds: ['gofmt -l . | (! grep .)'] # gofmt -l always exits 0; fail if it lists files
+    dir: deployables/backend
+    desc: Check that the Backend is formatted properly
+    cmds: ["gofmt -l . | (! grep .)"] # gofmt -l always exits 0; fail if it lists files
 
   tidy:
     desc: tidy go.mod/go.sum
     dir: deployables/backend
     cmds: [go mod tidy]
-  
+
   # deploy
-  deploy:dev:
-    desc: "deploy to devserver via ansible (vault password: ansible/.vault-pass-dev or VAULT_PASS_FILE)"
-    dir: '{{.ANSIBLE_DIR}}'
-    cmds: ['{{.ANSIBLE}} playbook.yml --limit dev --vault-id dev@{{.VAULT_PASS_FILE | default ".vault-pass-dev"}} {{.CLI_ARGS}}']
+  deploy:int:
+    desc: "deploy to intserver via ansible (vault password: ansible/.vault-pass)"
+    dir: "{{.ANSIBLE_DIR}}"
+    cmds:
+      [
+        '{{.ANSIBLE}} playbook.yml --limit int {{.CLI_ARGS}}',
+      ]
 
   deploy:prod:
-    desc: "deploy to prodserver via ansible (vault password: ansible/.vault-pass-prod or VAULT_PASS_FILE)"
-    dir: '{{.ANSIBLE_DIR}}'
-    cmds: ['{{.ANSIBLE}} playbook.yml --limit prod --vault-id prod@{{.VAULT_PASS_FILE | default ".vault-pass-prod"}} {{.CLI_ARGS}}']
-
-    
+    desc: "deploy to prodserver via ansible (vault password: ansible/.vault-pass)"
+    dir: "{{.ANSIBLE_DIR}}"
+    preconditions:
+      - sh: "false"
+        msg: "prod deploy is disabled for now"
+    cmds:
+      [
+        '{{.ANSIBLE}} playbook.yml --limit prod {{.CLI_ARGS}}',
+      ]

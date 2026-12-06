@@ -18,5 +18,9 @@ deployables/backend/server
 # ansible rendered + secrets
 deploy/caddy/Caddyfile
 ansible/inventory/group_vars/all/vault.yml
+ansible/.vault-pass*
+ssh_ci_id_ed25519
+wg_ci.*
+google_client_secret.json
 *.retry
 CLAUDE.md

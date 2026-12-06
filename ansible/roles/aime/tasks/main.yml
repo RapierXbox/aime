@@ -6,6 +6,7 @@
 
 - name: Bring up the wireguard tunnel (before compose binds to its ip)
   ansible.builtin.import_tasks: wireguard.yml
+  when: aime.wg.manage
   tags: [wireguard, bootstrap]
 
 - name: Deploy the compose stack
