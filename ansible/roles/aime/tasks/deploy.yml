@@ -31,6 +31,25 @@
     dest: "{{ aime.app_dir }}/deploy/caddy/Caddyfile"
     mode: "0644"
 
+- name: Create model dirs
+  ansible.builtin.file:
+    path: "{{ aime.app_dir }}/models/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: [embed, rerank]
+
+# get_url skips files that already exist; delete them on the host to change models
+- name: Download models
+  ansible.builtin.get_url:
+    url: "https://huggingface.co/Xenova/{{ item.repo }}/resolve/main/{{ item.file }}"
+    dest: "{{ aime.app_dir }}/models/{{ item.dir }}/{{ item.file | basename }}"
+    mode: "0644"
+  loop:
+    - { dir: embed, repo: bge-small-en-v1.5, file: onnx/model.onnx }
+    - { dir: embed, repo: bge-small-en-v1.5, file: tokenizer.json }
+    - { dir: rerank, repo: ms-marco-MiniLM-L-6-v2, file: onnx/model.onnx }
+    - { dir: rerank, repo: ms-marco-MiniLM-L-6-v2, file: tokenizer.json }
+
 - name: Start the stack
   community.docker.docker_compose_v2:
     project_src: "{{ aime.app_dir }}/deploy/compose"
@@ -42,3 +61,11 @@
     profiles: [edge, monitoring]
     build: always
     state: present
+
+# keep a week of build cache, a cold rebuild on the pi is very slow
+- name: Prune old images and build cache
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - docker image prune -f
+    - docker builder prune -f --filter until=168h
+  changed_when: true
