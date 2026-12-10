@@ -12,7 +12,8 @@ import { useDraftStore } from "@/lib/DraftStore";
 import DraftComposer from "./DraftComposer";
 // jsdom has no layout: the observer fires once on observe so the quote frame fits
 vi.stubGlobal("ResizeObserver", class {
-  constructor(private cb: () => void) {}
+  cb: () => void;
+  constructor(cb: () => void) { this.cb = cb; }
   observe() { this.cb(); }
   disconnect() {}
 });
