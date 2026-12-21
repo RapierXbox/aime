@@ -1,105 +1,60 @@
 import type { SettingsSection } from "@/components/page/Settings";
 import { create } from "zustand";
-
-export type Page =
-  | {
-    page: "login";
-    // meaning this page should not be added to the navigation stack
-    ephemeral: true;
-  }
-  | {
-    page: "main";
-  }
-  | {
-    page: "settings";
-    section: SettingsSection;
-  };
+import { persist } from "zustand/middleware";
+import { commands, type MailBox, type Message, type ComposeMode } from "@/bindings";
+import { flushAllDrafts, useDraftStore } from "./DraftStore";
+import { unwrap } from "./drafts";
 
 type NavigationStoreState = {
-  navStack: Page[];
-  currentPageIndex: number;
+  inbox: { accountId: string; inboxId: MailBox } | null;
+  // independent of inbox, so switching inbox keeps the panel open
+  // ponytail: holds the Message itself, not persisted and not refreshed on invalidation.
+  // switch to an id + get_message command once that exists
+  rightPanel: { view: "email"; accountId: string; message: Message } | { view: "draft"; accountId: string; draftId: string } | null;
+  // open settings section, null when the settings dialog is closed
+  settings: SettingsSection | null;
 };
 
 type NavigationStoreActions = {
-  navigateTo: (page: Page) => void;
-  navigateBack: () => void;
-  navigateForward: () => void;
+  openInbox: (accountId: string, inboxId: MailBox) => void;
+  selectEmail: (accountId: string, message: Message) => Promise<void>;
+  selectDraft: (accountId: string, draftId: string) => Promise<void>;
+  closePanel: () => Promise<void>;
+  compose: (accountId: string, mode: ComposeMode, sourceId: string | null) => Promise<void>;
+  openSettings: (section: SettingsSection) => void;
+  closeSettings: () => void;
 };
 
 type NavigationStore = NavigationStoreState & NavigationStoreActions;
 
-// limit the stack size to prevent memory issues
-const MAX_NAV_STACK_LEN = 50;
+/// stores which inbox is open and whether the settings dialog is open
+export const useNavigationStore = create<NavigationStore>()(
+  persist(
+    (set) => ({
+      inbox: null,
+      rightPanel: null,
+      settings: null,
 
-/// stores the current navigation state
-/// which popups are open,
-/// which page is selected with forward/back navigation
-// the navigation uses a stack. when navigating back, the index is increased
-// to allow for forward navigation if needed
-// when navigating to a new page, the stack is truncated so the new page is at the top of the stack
-export const useNavigationStore = create<NavigationStore>()((set) => ({
-  navStack: [{ page: "main" }],
+      openInbox: (accountId, inboxId) =>
+        set({ inbox: { accountId, inboxId } }),
 
-  currentPageIndex: 0,
-  navigateTo: (page: Page) => {
-    set((state) => {
-      if (state.navStack[state.currentPageIndex] === page) {
-        return {};
-      }
+      selectEmail: async (accountId, message) => { await flushAllDrafts(); set({ rightPanel: { view: "email", accountId, message } }); },
+      selectDraft: async (accountId, draftId) => { await flushAllDrafts(); set({ rightPanel: { view: "draft", accountId, draftId } }); },
+      closePanel: async () => { await flushAllDrafts(); set({ rightPanel: null }); },
+      compose: async (accountId, mode, sourceId) => {
+        await flushAllDrafts();
+        const draft = await unwrap(commands.createDraft(accountId, mode, sourceId));
+        useDraftStore.getState().adopt(draft);
+        set({ rightPanel: { view: "draft", accountId, draftId: draft.id } });
+      },
 
-      let newNavStack: Page[];
-
-      // if the current page is ephemeral, replace it with the new page
-      if (state.navStack[state.currentPageIndex]["ephemeral"]) {
-        newNavStack = [...state.navStack.slice(0, -1), page];
-        // otherwise, check if the current page is at the top of the stack
-      } else if (state.currentPageIndex < state.navStack.length - 1) {
-        // if it is not, truncate the stack to the current page and push the new page
-        newNavStack = [
-          ...state.navStack.slice(0, state.currentPageIndex + 1),
-          page,
-        ];
-      } else {
-        // otherwise, push the new page onto the stack
-        newNavStack = [...state.navStack, page];
-      }
-
-      if (newNavStack.length > MAX_NAV_STACK_LEN) {
-        newNavStack = newNavStack.slice(newNavStack.length - MAX_NAV_STACK_LEN);
-      }
-
-      return {
-        currentPageIndex: newNavStack.length - 1,
-        navStack: newNavStack,
-      };
-    });
-  },
-
-  navigateBack: () => {
-    set((state) => {
-      console.log(state);
-      if (state.currentPageIndex === 0) {
-        return {};
-      }
-
-      return {
-        currentPageIndex: state.currentPageIndex - 1,
-      };
-    });
-  },
-
-  navigateForward: () => {
-    set((state) => {
-      if (state.currentPageIndex === state.navStack.length - 1) {
-        return {};
-      }
-
-      return {
-        currentPageIndex: state.currentPageIndex + 1,
-      };
-    });
-  },
-}));
-
-export const selectCurrentPage = (state: NavigationStore): Page =>
-  state.navStack[state.currentPageIndex];
+      openSettings: (section) => set({ settings: section }),
+      closeSettings: () => set({ settings: null }),
+    }),
+    {
+      name: "nav-storage",
+      // settings dialog should not reopen after a restart
+      partialize: (state) => ({ inbox: state.inbox }),
+    },
+  ),
+);
