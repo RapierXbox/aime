@@ -1,4 +1,4 @@
-# ansible_host: <ip reachable from where you run ansible; the wg address once the tunnel is up>
+ansible_host: ben-server # ip or ~/.ssh/config alias reachable from where you run ansible
 aime_host:
   wg:
-    address: "10.10.0.100"
+    address: "172.16.67.67"
