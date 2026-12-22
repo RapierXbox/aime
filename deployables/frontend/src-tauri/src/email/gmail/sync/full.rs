@@ -7,7 +7,7 @@ use tauri::ipc::Channel;
 use crate::email::repo::{AccountConfig, HistoryID, MessageSkeleton, NeedsCacheInvalidate};
 use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
 
-use super::{cost, GmailApiError, GmailClient};
+use super::{GmailApiError, GmailClient};
 
 impl GmailClient {
     // https://developers.google.com/workspace/gmail/api/guides/sync#full-sync
@@ -23,7 +23,7 @@ impl GmailClient {
             .client
             .users()
             .get_profile("me")
-            .delegate(&mut self.quota.retrying(cost::GET_PROFILE, Some(&updates)).await)
+            .delegate(&mut self.quota.retrying(Some(&updates)).await)
             .doit()
             .await
             .map_err(GmailApiError::from)?;
@@ -145,10 +145,7 @@ impl GmailClient {
         page_token: Option<&str>,
         updates: &Channel<Progress>,
     ) -> Result<ListMessagesResponse, GmailApiError> {
-        let mut backoff = self
-            .quota
-            .retrying(cost::MESSAGES_LIST, Some(updates))
-            .await;
+        let mut backoff = self.quota.retrying(Some(updates)).await;
         let mut call = self
             .client
             .users()
@@ -223,12 +220,7 @@ impl GmailClient {
             .users()
             .messages_get("me", &s.provider_msg_id)
             .format("full")
-            .delegate(
-                &mut self
-                    .quota
-                    .retrying(cost::MESSAGES_GET_FULL, Some(updates))
-                    .await,
-            )
+            .delegate(&mut self.quota.retrying(Some(updates)).await)
             .doit()
             .await?;
 

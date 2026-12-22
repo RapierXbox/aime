@@ -7,7 +7,7 @@ use crate::email::repo::HistoryID;
 use crate::email::repo::NeedsCacheInvalidate;
 use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
 
-use super::{cost, GmailClient};
+use super::GmailClient;
 
 impl GmailClient {
     pub(super) async fn partial_sync(
@@ -31,12 +31,7 @@ impl GmailClient {
             .users()
             .history_list("me")
             .start_history_id(start_history_id)
-            .delegate(
-                &mut self
-                    .quota
-                    .retrying(cost::HISTORY_LIST, Some(&updates))
-                    .await,
-            )
+            .delegate(&mut self.quota.retrying(Some(&updates)).await)
             .doit()
             .await;
 
@@ -147,12 +142,7 @@ impl GmailClient {
                 .page_token(token)
                 // use the history_id from the request response
                 .start_history_id(start_history_id)
-                .delegate(
-                    &mut self
-                        .quota
-                        .retrying(cost::HISTORY_LIST, Some(&updates))
-                        .await,
-                )
+                .delegate(&mut self.quota.retrying(Some(&updates)).await)
                 .doit()
                 .await?;
 

@@ -8,7 +8,7 @@ use crate::email::repo::{
 };
 use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
 
-use super::{retry::cost, GmailApiError, GmailClient, GmailError};
+use super::{GmailApiError, GmailClient, GmailError};
 
 mod full;
 mod partial;
@@ -124,7 +124,7 @@ impl GmailClient {
             .client
             .users()
             .labels_list("me")
-            .delegate(&mut self.quota.retrying(cost::LABELS_LIST, updates).await)
+            .delegate(&mut self.quota.retrying(updates).await)
             .doit()
             .await
             .map_err(|e| {

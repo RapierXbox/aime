@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use google_gmail1::common::{Delegate, Response, Retry};
+use google_gmail1::common::{Delegate, MethodInfo, Response, Retry};
 use google_gmail1::hyper_util::client::legacy::Error as HttpError;
 use log::warn;
 use tauri::ipc::Channel;
@@ -12,20 +12,23 @@ use tokio::time::Instant;
 use super::GmailApiError;
 use crate::{Progress, ProgressReporter};
 
-/// Quota units per request, `*_FULL` is for `format=full`.
+/// Quota units of a request, by the method id the generated client passes to [`Delegate::begin`].
+/// The id doesn't tell the format, so every get is assumed to be `format=full`.
 /// https://developers.google.com/workspace/gmail/api/reference/quota
-pub(super) mod cost {
-    pub const GET_PROFILE: u32 = 1;
-    pub const LABELS_LIST: u32 = 1;
-    pub const HISTORY_LIST: u32 = 2;
-    pub const MESSAGES_LIST: u32 = 5;
-    pub const MESSAGES_GET_FULL: u32 = 60;
-    pub const DRAFTS_LIST: u32 = 5;
-    pub const DRAFTS_GET_FULL: u32 = 60;
-    pub const DRAFTS_CREATE: u32 = 10;
-    pub const DRAFTS_UPDATE: u32 = 15;
-    pub const DRAFTS_DELETE: u32 = 10;
-    pub const DRAFTS_SEND: u32 = 100;
+fn cost(method: &str) -> u32 {
+    match method {
+        "gmail.users.getProfile" | "gmail.users.labels.list" => 1,
+        "gmail.users.history.list" => 2,
+        "gmail.users.messages.list" | "gmail.users.drafts.list" => 5,
+        "gmail.users.drafts.create" | "gmail.users.drafts.delete" => 10,
+        "gmail.users.drafts.update" => 15,
+        "gmail.users.messages.get" | "gmail.users.drafts.get" => 60,
+        "gmail.users.drafts.send" => 100,
+        _ => {
+            warn!("no quota cost known for {method}");
+            200
+        }
+    }
 }
 
 /// Request budget of one account, shared by everything that talks to Gmail for it.
@@ -52,11 +55,11 @@ impl Quota {
 
     /// Waits until an idempotent request may start. Pass the result to `.delegate(&mut ..)`.
     /// `updates` tells the user when Gmail throttles us or the connection drops.
-    pub async fn retrying(&self, units: u32, updates: Option<&Channel<Progress>>) -> Backoff<'_> {
-        self.acquire(units).await;
+    pub async fn retrying(&self, updates: Option<&Channel<Progress>>) -> Backoff<'_> {
+        self.acquire().await;
         Backoff {
             quota: self,
-            units,
+            units: 0,
             retry: true,
             attempt: 0,
             updates: updates.cloned(),
@@ -64,31 +67,35 @@ impl Quota {
     }
 
     /// Like `retrying`, but never retries: a lost response would repeat the write.
-    pub async fn single_attempt(&self, units: u32) -> Backoff<'_> {
+    pub async fn single_attempt(&self) -> Backoff<'_> {
         Backoff {
             retry: false,
-            ..self.retrying(units, None).await
+            ..self.retrying(None).await
         }
     }
 
-    async fn acquire(&self, units: u32) {
+    /// Waits until the account has headroom. [`Backoff`] charges the request once it starts.
+    // ponytail: a request on another thread can pass in between; the 100 units of headroom cover it
+    async fn acquire(&self) {
         let _turn = self.turn.lock().await;
         loop {
-            let wait = {
-                let mut paid_off = self.paid_off.lock().unwrap();
-                let now = Instant::now();
-                let wait = paid_off
-                    .saturating_duration_since(now)
-                    .saturating_sub(Self::BURST);
-                if wait.is_zero() {
-                    *paid_off = (*paid_off).max(now) + Self::PER_UNIT * units;
-                    return;
-                }
-                wait
-            };
+            let wait = self
+                .paid_off
+                .lock()
+                .unwrap()
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(Self::BURST);
+            if wait.is_zero() {
+                return;
+            }
             // check again afterwards, `pause` may have moved the deadline
             tokio::time::sleep(wait).await;
         }
+    }
+
+    fn charge(&self, units: u32) {
+        let mut paid_off = self.paid_off.lock().unwrap();
+        *paid_off = (*paid_off).max(Instant::now()) + Self::PER_UNIT * units;
     }
 
     /// Hold back new requests for `delay`, and pay for the `units` retried after it.
@@ -128,6 +135,11 @@ impl Backoff<'_> {
 }
 
 impl Delegate for Backoff<'_> {
+    fn begin(&mut self, info: MethodInfo) {
+        self.units = cost(info.id);
+        self.quota.charge(self.units);
+    }
+
     fn http_error(&mut self, err: &HttpError) -> Retry {
         warn!("gmail connection error: {err:?}");
         let retry = self.next(Self::NETWORK_RETRIES);
@@ -200,7 +212,8 @@ pub(super) mod tests {
                         .build(),
                 );
         let mut gmail = GmailApiClient::new(client, "token".to_string());
-        gmail.base_url(url);
+        gmail.base_url(url.clone());
+        gmail.root_url(url); // uploads
         gmail
     }
 
@@ -218,7 +231,7 @@ pub(super) mod tests {
         let (_, profile) = gmail
             .users()
             .get_profile("me")
-            .delegate(&mut Quota::new().retrying(cost::GET_PROFILE, None).await)
+            .delegate(&mut Quota::new().retrying(None).await)
             .doit()
             .await
             .unwrap();
@@ -231,7 +244,7 @@ pub(super) mod tests {
         let err = gmail
             .users()
             .get_profile("me")
-            .delegate(&mut Quota::new().retrying(cost::GET_PROFILE, None).await)
+            .delegate(&mut Quota::new().retrying(None).await)
             .doit()
             .await
             .unwrap_err();
@@ -268,7 +281,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn backoff_outlasts_the_quota_window_then_gives_up() {
         let quota = Quota::new();
-        let mut backoff = quota.retrying(1, None).await;
+        let mut backoff = quota.retrying(None).await;
         let mut total = Duration::ZERO;
         while let Retry::After(d) = backoff.next(Backoff::SERVER_RETRIES) {
             total += d;
@@ -280,10 +293,11 @@ pub(super) mod tests {
     async fn requests_are_paced_once_the_burst_is_spent() {
         let quota = Quota::new();
         let start = Instant::now();
-        quota.acquire(900).await;
-        quota.acquire(10).await;
+        quota.charge(900);
+        quota.acquire().await;
+        quota.charge(10);
         assert!(start.elapsed() < Duration::from_millis(100));
-        quota.acquire(1).await;
+        quota.acquire().await;
         assert!(start.elapsed() >= Duration::from_millis(110));
     }
 
@@ -294,7 +308,7 @@ pub(super) mod tests {
         let err = gmail
             .users()
             .drafts_delete("me", "d")
-            .delegate(&mut quota.single_attempt(cost::DRAFTS_DELETE).await)
+            .delegate(&mut quota.single_attempt().await)
             .doit()
             .await
             .unwrap_err();
@@ -302,7 +316,43 @@ pub(super) mod tests {
             GmailApiError::from(err),
             GmailApiError::RateLimited
         ));
-        let blocked = tokio::time::timeout(Duration::from_millis(200), quota.acquire(1)).await;
+        let blocked = tokio::time::timeout(Duration::from_millis(200), quota.acquire()).await;
         assert!(blocked.is_err());
+    }
+
+    /// A typo in a route id would silently fall back to the default cost.
+    #[tokio::test]
+    async fn every_route_we_call_has_its_cost() {
+        use google_gmail1::api::Draft;
+        use std::io::Cursor;
+
+        // no responses, so every request fails right after `begin`
+        let gmail = mock_gmail(vec![]).await;
+        let users = || gmail.users();
+        let mime = || "message/rfc822".parse().unwrap();
+        let body = || Cursor::new(Vec::new());
+        let quota = Quota::new();
+        macro_rules! charged {
+            ($call:expr, $send:ident $(, $arg:expr)*) => {{
+                let mut backoff = quota.single_attempt().await;
+                let _ = $call.delegate(&mut backoff).$send($($arg),*).await;
+                backoff.units
+            }};
+        }
+
+        assert_eq!(charged!(users().get_profile("me"), doit), 1);
+        assert_eq!(charged!(users().labels_list("me"), doit), 1);
+        assert_eq!(charged!(users().history_list("me"), doit), 2);
+        assert_eq!(charged!(users().messages_list("me"), doit), 5);
+        assert_eq!(charged!(users().messages_get("me", "m"), doit), 60);
+        assert_eq!(charged!(users().drafts_list("me"), doit), 5);
+        assert_eq!(charged!(users().drafts_get("me", "d"), doit), 60);
+        assert_eq!(charged!(users().drafts_delete("me", "d"), doit), 10);
+        let create = users().drafts_create(Draft::default(), "me");
+        assert_eq!(charged!(create, upload, body(), mime()), 10);
+        let update = users().drafts_update(Draft::default(), "me", "d");
+        assert_eq!(charged!(update, upload, body(), mime()), 15);
+        let send = users().drafts_send(Draft::default(), "me");
+        assert_eq!(charged!(send, upload, body(), mime()), 100);
     }
 }
