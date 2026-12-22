@@ -62,10 +62,10 @@
     build: always
     state: present
 
-# keep a week of build cache, a cold rebuild on the pi is very slow
-- name: Prune old images and build cache
+# remove dangling images and unused build cache left by the build above
+- name: Remove build artifacts not needed after build
   ansible.builtin.command: "{{ item }}"
   loop:
     - docker image prune -f
-    - docker builder prune -f --filter until=168h
+    - docker builder prune -f
   changed_when: true

@@ -119,41 +119,6 @@ impl GmailRepo {
         Ok(())
     }
 
-    /// All messages of this account, hydrated or not.
-    pub async fn stream_all_messages(
-        &self,
-    ) -> Result<
-        MessageStream<impl futures::Stream<Item = Result<MessageSkeleton, AppError>> + use<'_>>,
-        AppError,
-    > {
-        let total = sqlx::query_scalar!(
-            r#"SELECT COUNT(*) as "count!: i64" FROM messages WHERE account_id = ?"#,
-            self.account_id
-        )
-        .fetch_one(&self.db_pool)
-        .await
-        .map(|c| c as u64)
-        .map_err(|e| {
-            error!("failed to count messages: {e:?}");
-            AppError::Sqlx(e.into())
-        })?;
-
-        let stream = sqlx::query!(
-            r#"SELECT provider_msg_id, internal_date IS NOT NULL as "previously_cached!: bool" FROM messages WHERE account_id = ?"#,
-            self.account_id
-        )
-        .fetch(&self.db_pool)
-        .map(|it| {
-            let r = it?;
-            Ok(MessageSkeleton {
-                provider_msg_id: r.provider_msg_id,
-                previously_cached: r.previously_cached,
-            })
-        });
-
-        Ok(MessageStream { stream, total })
-    }
-
     /// Messages that were listed but never hydrated (`internal_date IS NULL`).
     pub async fn stream_message_skeletons(
         &self,
@@ -186,7 +151,6 @@ impl GmailRepo {
             let r = it?;
             Ok(MessageSkeleton {
                 provider_msg_id: r.provider_msg_id,
-                previously_cached: false,
             })
         });
 
@@ -242,7 +206,8 @@ impl GmailRepo {
                 "in_reply_to": msg.in_reply_to, "references": msg.references,
                 "bcc_addrs": msg.bcc_addrs, "mime_issues": msg.mime_issues,
                 "metadata_loaded": true
-            }).to_string();
+            })
+            .to_string();
             sqlx::query("UPDATE messages SET compose_metadata = ?, in_reply_to = ?, msg_references = ? WHERE account_id = ? AND provider_msg_id = ?")
                 .bind(metadata).bind(&msg.in_reply_to).bind(&msg.references)
                 .bind(self.account_id).bind(&msg.provider_msg_id).execute(&mut *tx).await?;
@@ -421,6 +386,70 @@ impl GmailRepo {
         })
     }
 
+    pub async fn label_ids(&self) -> Result<Vec<String>, AppError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT id as "id!: String" FROM labels WHERE account_id = ? ORDER BY id"#,
+            self.account_id
+        )
+        .fetch_all(&self.db_pool)
+        .await?)
+    }
+
+    /// Make `members` the only cached messages carrying `label`.
+    /// Skeletons are left out: their labels arrive with the message itself, and a labelled
+    /// skeleton would show up as an empty row in the mailbox.
+    pub async fn set_label_members(
+        &self,
+        label: &str,
+        members: &HashSet<String>,
+    ) -> Result<NeedsCacheInvalidate, AppError> {
+        let mut tx = self.db_pool.begin().await?;
+        let mut changed = 0;
+
+        let current: HashSet<String> = sqlx::query_scalar!(
+            "SELECT provider_msg_id FROM message_has_label WHERE account_id = ? AND label_id = ?",
+            self.account_id,
+            label
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+
+        for id in current.difference(members) {
+            changed += sqlx::query!(
+                "DELETE FROM message_has_label WHERE account_id = ? AND provider_msg_id = ? AND label_id = ?",
+                self.account_id,
+                id,
+                label
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        }
+        for id in members.difference(&current) {
+            changed += sqlx::query!(
+                "INSERT INTO message_has_label (account_id, provider_msg_id, label_id)
+                 SELECT account_id, provider_msg_id, ? FROM messages
+                 WHERE account_id = ? AND provider_msg_id = ? AND internal_date IS NOT NULL",
+                label,
+                self.account_id,
+                id
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        }
+
+        tx.commit().await?;
+
+        Ok(if changed > 0 {
+            NeedsCacheInvalidate::Yes
+        } else {
+            NeedsCacheInvalidate::No
+        })
+    }
+
     const PAGE_SIZE: u32 = 100;
 
     /// List messages in the mailbox, with pagination via page index.
@@ -566,11 +595,21 @@ impl GmailRepo {
 
         tx.commit().await?;
 
-        let metadata: Option<String> = sqlx::query_scalar("SELECT compose_metadata FROM messages WHERE account_id = ? AND provider_msg_id = ?")
-            .bind(self.account_id).bind(msg_id).fetch_one(&self.db_pool).await?;
+        let metadata: Option<String> = sqlx::query_scalar(
+            "SELECT compose_metadata FROM messages WHERE account_id = ? AND provider_msg_id = ?",
+        )
+        .bind(self.account_id)
+        .bind(msg_id)
+        .fetch_one(&self.db_pool)
+        .await?;
         let mut extra = serde_json::to_value(Message::default())?;
         if let Some(metadata) = metadata {
-            if let (Some(target), Some(source)) = (extra.as_object_mut(), serde_json::from_str::<serde_json::Value>(&metadata)?.as_object()) { target.extend(source.clone()); }
+            if let (Some(target), Some(source)) = (
+                extra.as_object_mut(),
+                serde_json::from_str::<serde_json::Value>(&metadata)?.as_object(),
+            ) {
+                target.extend(source.clone());
+            }
         }
         let extra: Message = serde_json::from_value(extra)?;
         Ok(Message {

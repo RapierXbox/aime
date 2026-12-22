@@ -165,9 +165,6 @@ pub struct MessageContents {
 
 pub struct MessageSkeleton {
     pub provider_msg_id: String,
-    /// Wether the message was previously cached
-    /// => only the label ids can change on refetch
-    pub previously_cached: bool,
 }
 
 // each field is a message since they are

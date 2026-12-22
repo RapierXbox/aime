@@ -1,4 +1,4 @@
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use log::{error, info};
 use tauri::ipc::Channel;
 
@@ -8,7 +8,7 @@ use crate::email::repo::{
 };
 use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
 
-use super::{GmailApiError, GmailClient, GmailError};
+use super::{retry::cost, GmailApiError, GmailClient, GmailError};
 
 mod full;
 mod partial;
@@ -31,7 +31,7 @@ impl GmailClient {
 
         update_channel.report_message("Loading Labels".into());
         let mut events = Vec::new();
-        if let NeedsCacheInvalidate::Yes = self.sync_labels().await? {
+        if let NeedsCacheInvalidate::Yes = self.sync_labels(Some(&update_channel)).await? {
             InvalidateEvent::Accounts.add_to(&mut events);
         }
 
@@ -59,6 +59,16 @@ impl GmailClient {
                     Ok(_) => {
                         info!("partial sync succeeded");
                         res
+                    }
+
+                    // a full sync would hit the same error and cost far more quota.
+                    // replaying history is safe, so the next sync can resume from the old cursor
+                    Err(AppError::GmailApiErr(e)) if e.is_recurring_err() => {
+                        error!("partial sync failed: {e:?}, keeping the old cursor");
+                        self.repo
+                            .set_account_config_sync_cursor(HistoryID::LastSynced(to))
+                            .await?;
+                        Err(e.into())
                     }
 
                     Err(e) => {
@@ -105,12 +115,16 @@ impl GmailClient {
 
     /// labels are used for sorting messages into inboxes as well as user defined labels
     /// this function refetches the user's available labels and reports whether the frontend labels query must be invalidated
-    pub(super) async fn sync_labels(&self) -> Result<NeedsCacheInvalidate, AppError> {
+    pub(super) async fn sync_labels(
+        &self,
+        updates: Option<&Channel<Progress>>,
+    ) -> Result<NeedsCacheInvalidate, AppError> {
         // list the labels from the gmail api
         let (_, res) = self
             .client
             .users()
             .labels_list("me")
+            .delegate(&mut self.quota.retrying(cost::LABELS_LIST, updates).await)
             .doit()
             .await
             .map_err(|e| {
@@ -164,6 +178,8 @@ impl GmailClient {
         Ok(label_status)
     }
 
+    /// Failures of single messages are logged and skipped. Account-wide ones (offline,
+    /// rate limit, revoked access) stop the backfill, so the caller doesn't commit its cursor.
     async fn backfill_messages(
         &self,
         msgs: MessageStream<impl futures::Stream<Item = Result<MessageSkeleton, AppError>>>,
@@ -186,23 +202,27 @@ impl GmailClient {
                     Ok(s) => s,
                     Err(e) => {
                         error!("failed to read message skeleton: {e:?}");
-                        return false;
+                        return Ok(false);
                     }
                 };
 
                 // gather message id for better logging
                 let id = s.provider_msg_id.clone();
 
-                match self.fetch_and_store_skeleton(s).await {
-                    Ok(()) => true,
+                match self.fetch_and_store_skeleton(s, &updates).await {
+                    Ok(()) => Ok(true),
+                    Err(AppError::GmailApiErr(e)) if e.is_recurring_err() => {
+                        error!("stopping backfill at message id={id}: {e:?}");
+                        Err(AppError::from(e))
+                    }
                     Err(e) => {
                         error!("failed to load message id={id}: {e:?}");
-                        false
+                        Ok(false)
                     }
                 }
             })
             .buffer_unordered(GmailClient::N_FETCH_WORKERS)
-            .for_each(|stored| {
+            .try_for_each(|stored| {
                 any_stored |= stored;
                 let n = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 updates.report(Progress::Update {
@@ -210,9 +230,9 @@ impl GmailClient {
                     out_of: Some(total.max(n)),
                 });
 
-                async move {}
+                async move { Ok(()) }
             })
-            .await;
+            .await?;
 
         Ok(if any_stored {
             NeedsCacheInvalidate::Yes

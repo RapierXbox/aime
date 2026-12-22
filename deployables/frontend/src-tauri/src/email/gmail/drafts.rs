@@ -1,4 +1,4 @@
-use super::GmailClient;
+use super::{retry::cost, GmailClient};
 use crate::email::drafts::{model::*, service::*, store::Attempt};
 use async_trait::async_trait;
 use google_gmail1::api::{Draft as GmailDraft, Message as GmailMessage};
@@ -128,6 +128,7 @@ impl Provider for GmailClient {
                 .users()
                 .get_profile("me")
                 .add_scope("https://www.googleapis.com/auth/gmail.modify")
+                .delegate(&mut self.quota.retrying(cost::GET_PROFILE, None).await)
                 .doit(),
         )
         .await
@@ -143,18 +144,23 @@ impl Provider for GmailClient {
         Ok(())
     }
     async fn list(&self) -> Result<Vec<RemoteDraft>, ProviderError> {
-        let cached = self
-            .draft_store
-            .list(self.account_id)
-            .await
-            .map_err(|e| {
-                log::error!("reading local drafts for account {} failed: {e}", self.account_id);
-                ProviderError::Unknown
-            })?;
+        let cached = self.draft_store.list(self.account_id).await.map_err(|e| {
+            log::error!(
+                "reading local drafts for account {} failed: {e}",
+                self.account_id
+            );
+            ProviderError::Unknown
+        })?;
         let mut result = vec![];
         let mut token: Option<String> = None;
         loop {
-            let mut call = self.client.users().drafts_list("me").max_results(500);
+            let mut backoff = self.quota.retrying(cost::DRAFTS_LIST, None).await;
+            let mut call = self
+                .client
+                .users()
+                .drafts_list("me")
+                .max_results(500)
+                .delegate(&mut backoff);
             if let Some(t) = &token {
                 call = call.page_token(t);
             }
@@ -192,6 +198,7 @@ impl Provider for GmailClient {
             self.client
                 .users()
                 .drafts_get("me", id)
+                .delegate(&mut self.quota.retrying(cost::DRAFTS_GET_FULL, None).await)
                 .format("full")
                 .doit(),
         )
@@ -220,6 +227,7 @@ impl Provider for GmailClient {
                     self.client
                         .users()
                         .drafts_create(request, "me")
+                        .delegate(&mut self.quota.single_attempt(cost::DRAFTS_CREATE).await)
                         .upload(reader, mime_type),
                 )
                 .await
@@ -246,6 +254,7 @@ impl Provider for GmailClient {
                     self.client
                         .users()
                         .drafts_update(request, "me", id)
+                        .delegate(&mut self.quota.single_attempt(cost::DRAFTS_UPDATE).await)
                         .upload(reader, mime_type),
                 )
                 .await
@@ -269,6 +278,7 @@ impl Provider for GmailClient {
                     self.client
                         .users()
                         .drafts_send(request, "me")
+                        .delegate(&mut self.quota.single_attempt(cost::DRAFTS_SEND).await)
                         .upload(reader, mime_type),
                 )
                 .await
@@ -284,7 +294,11 @@ impl Provider for GmailClient {
                 let id = a.remote_id.as_deref().ok_or(ProviderError::Rejected)?;
                 let res = tokio::time::timeout(
                     Duration::from_secs(30),
-                    self.client.users().drafts_delete("me", id).doit(),
+                    self.client
+                        .users()
+                        .drafts_delete("me", id)
+                        .delegate(&mut self.quota.single_attempt(cost::DRAFTS_DELETE).await)
+                        .doit(),
                 )
                 .await
                 .map_err(|_| ProviderError::Unknown)?;
@@ -309,6 +323,7 @@ impl Provider for GmailClient {
             self.client
                 .users()
                 .messages_list("me")
+                .delegate(&mut self.quota.retrying(cost::MESSAGES_LIST, None).await)
                 .q(&format!("in:sent rfc822msgid:{operation}@aime.local"))
                 .doit(),
         )
@@ -332,6 +347,7 @@ impl Provider for GmailClient {
             self.client
                 .users()
                 .messages_get("me", id)
+                .delegate(&mut self.quota.retrying(cost::MESSAGES_GET_FULL, None).await)
                 .format("full")
                 .doit(),
         )
@@ -350,11 +366,12 @@ impl Provider for GmailClient {
 
 impl GmailClient {
     pub(crate) async fn cache_sent(&self, id: &str) -> Result<(), crate::AppError> {
-        self.sync_labels().await?;
+        self.sync_labels(None).await?;
         let (_, message) = self
             .client
             .users()
             .messages_get("me", id)
+            .delegate(&mut self.quota.retrying(cost::MESSAGES_GET_FULL, None).await)
             .format("full")
             .doit()
             .await?;

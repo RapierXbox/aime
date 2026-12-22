@@ -34,6 +34,7 @@ pub type GmailApiClient = google_gmail1::Gmail<HttpsConnector<HttpConnector>>;
 pub mod auth;
 mod drafts;
 pub mod repo;
+mod retry;
 mod sync;
 
 pub struct GmailClient {
@@ -41,6 +42,7 @@ pub struct GmailClient {
     account_id: i64,
     email_addr: String,
     repo: GmailRepo,
+    quota: retry::Quota,
     pub(super) draft_store: crate::email::drafts::store::Store,
     pub(super) draft_lock: tokio::sync::Mutex<()>,
 }
@@ -70,6 +72,7 @@ impl GmailClient {
             account_id,
             email_addr,
             repo: GmailRepo::new(db_pool.clone(), account_id),
+            quota: retry::Quota::new(),
             draft_store: crate::email::drafts::store::Store(db_pool),
             draft_lock: tokio::sync::Mutex::new(()),
         }
@@ -341,8 +344,13 @@ pub enum GmailApiError {
     // since specta::Type doesnt allow u64, which would be correct,
     // we use f64 and accept the precision loss
     UploadSizeLimitExceeded { resource_size: f64, max_size: f64 },
+    /// error body without a status code; use `Failure` when the status is known
     #[error("Bad request")]
     BadRequest,
+    #[error("Rate limit exceeded")]
+    RateLimited,
+    #[error("Daily quota exceeded")]
+    DailyLimitExceeded,
     #[error("Missing API key")]
     MissingAPIKey,
     #[error("Missing token")]
@@ -366,6 +374,39 @@ impl From<google_gmail1::Error> for AppError {
     }
 }
 
+impl GmailApiError {
+    /// Gmail reports throttling as 403 or 429, so the reason in the body decides.
+    fn from_response(status: u16, body: Option<&serde_json::Value>) -> Self {
+        let has_reason = |wanted: &[&str]| {
+            body.and_then(|b| b["error"]["errors"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["reason"].as_str())
+                .any(|r| wanted.contains(&r))
+        };
+        if has_reason(&["dailyLimitExceeded"]) {
+            Self::DailyLimitExceeded
+        } else if status == 429 || has_reason(&["rateLimitExceeded", "userRateLimitExceeded"]) {
+            Self::RateLimited
+        } else {
+            Self::Failure(status)
+        }
+    }
+
+    /// True if every other request of this account would fail the same way,
+    /// as opposed to a problem with a single message.
+    fn is_recurring_err(&self) -> bool {
+        matches!(
+            self,
+            Self::HttpError
+                | Self::RateLimited
+                | Self::DailyLimitExceeded
+                | Self::MissingToken
+                | Self::Failure(401 | 403)
+        )
+    }
+}
+
 impl From<google_gmail1::Error> for GmailApiError {
     fn from(e: google_gmail1::Error) -> Self {
         match e {
@@ -376,13 +417,23 @@ impl From<google_gmail1::Error> for GmailApiError {
                     max_size: max_size as f64,
                 }
             }
-            google_gmail1::Error::BadRequest(_) => Self::BadRequest,
+            // despite its name, the crate returns this for every non-2xx status with a JSON body
+            google_gmail1::Error::BadRequest(body) => match body["error"]["code"].as_u64() {
+                Some(code) => Self::from_response(code as u16, Some(&body)),
+                None => Self::BadRequest,
+            },
             google_gmail1::Error::MissingAPIKey => Self::MissingAPIKey,
+            // the token refresh failed because we are offline, not because access was revoked
+            google_gmail1::Error::MissingToken(e)
+                if matches!(e.downcast_ref(), Some(AppError::EmailNetworkError)) =>
+            {
+                Self::HttpError // TODO: maybe add network error?
+            }
             google_gmail1::Error::MissingToken(_) => Self::MissingToken,
             google_gmail1::Error::Cancelled => Self::Cancelled,
             google_gmail1::Error::FieldClash(_) => Self::FieldClash,
             google_gmail1::Error::JsonDecodeError(_, _) => Self::JsonDecodeError,
-            google_gmail1::Error::Failure(r) => Self::Failure(r.status().as_u16()),
+            google_gmail1::Error::Failure(r) => Self::from_response(r.status().as_u16(), None),
             google_gmail1::Error::Io(_) => Self::Io,
         }
     }

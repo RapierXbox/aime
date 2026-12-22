@@ -97,7 +97,9 @@ export type DraftStatus = "Local" | "Synced" | "Conflict" | "Missing" | "Unsuppo
 export type GmailApiError = "HttpError" | ({ UploadSizeLimitExceeded: {
 	resource_size: number | null,
 	max_size: number | null,
-} }) & { Failure?: never } | "BadRequest" | "MissingAPIKey" | "MissingToken" | "Cancelled" | "FieldClash" | "JsonDecodeError" | ({ Failure: number }) & { UploadSizeLimitExceeded?: never } | "Io";
+} }) & { Failure?: never } | 
+/**  error body without a status code; use `Failure` when the status is known */
+"BadRequest" | "RateLimited" | "DailyLimitExceeded" | "MissingAPIKey" | "MissingToken" | "Cancelled" | "FieldClash" | "JsonDecodeError" | ({ Failure: number }) & { UploadSizeLimitExceeded?: never } | "Io";
 
 export type GmailError = "AuthUrlParse" | "TokenUrlParse" | "RedirectUrlParse" | "OauthRedirect" | "OauthHttpResp" | "OauthTcpListen" | "MessageNotSkeleton" | "UnsupportedMimeVer" | "UnsupportedMimeType" | "MessagePartNotLeaf" | { MissingField: MissingField };
 
