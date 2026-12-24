@@ -3,11 +3,18 @@
 //! The device key is the only secret on disk. A session token lives in memory and is opened with
 //! the key when there is none yet or the server refuses the current one (expired or revoked).
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    future::Future,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use base64::{prelude::BASE64_STANDARD, Engine};
 use log::{error, warn};
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{
+    header::{HeaderMap, HeaderValue},
+    Method, Response, StatusCode,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -18,14 +25,18 @@ use super::{
     AimeAccount, AimeAuth, AimeDevice, AimeError, AimeUsage, EnrollmentToken, LogOutResult,
     LoginMethod,
 };
-use crate::{search::Embeddings, AppError};
+use crate::{
+    backup::{NewBackup, OnProgress, ServerBackups},
+    search::Embeddings,
+    AppError,
+};
 
 type Result<T> = std::result::Result<T, AimeError>;
 
-/// Where the enrolled device is kept between app starts
-pub trait DeviceStore: Send + Sync {
+/// Where one secret is kept between app starts, for example the enrolled device
+pub trait SecretStore: Send + Sync {
     fn load(&self) -> std::result::Result<Option<String>, AppError>;
-    fn save(&self, device: &str) -> std::result::Result<(), AppError>;
+    fn save(&self, secret: &str) -> std::result::Result<(), AppError>;
     fn delete(&self) -> std::result::Result<(), AppError>;
 }
 
@@ -47,7 +58,7 @@ struct State {
 
 pub struct AimeClient {
     api: Api,
-    store: Box<dyn DeviceStore>,
+    store: Box<dyn SecretStore>,
     /// called whenever the login state changes, also without the user doing anything
     on_change: Box<dyn Fn(AimeAuth) + Send + Sync>,
     state: Mutex<State>,
@@ -58,7 +69,7 @@ pub struct AimeClient {
 impl AimeClient {
     pub fn new(
         base_url: &str,
-        store: Box<dyn DeviceStore>,
+        store: Box<dyn SecretStore>,
         on_change: Box<dyn Fn(AimeAuth) + Send + Sync>,
     ) -> Self {
         Self {
@@ -306,9 +317,70 @@ impl AimeClient {
         Ok(reranked.results.into_iter().map(|it| it.index).collect())
     }
 
+    pub async fn backups(&self) -> Result<ServerBackups> {
+        Ok(json(self.authed(Method::GET, "/v1/backups", None).await?).await?)
+    }
+
+    pub async fn upload_backup(
+        &self,
+        backup: &NewBackup,
+        progress: OnProgress<'_>,
+    ) -> Result<()> {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-backup-version", &backup.version.to_string()),
+            ("x-backup-meta", &backup.meta),
+            ("x-backup-checksum", &backup.checksum),
+        ] {
+            let value = HeaderValue::from_str(value).map_err(|_| AimeError::BadResponse)?;
+            headers.insert(name, value);
+        }
+        let api = &self.api;
+        self.with_session(|session| {
+            let headers = headers.clone();
+            async move {
+                api.upload("/v1/backups", &session, headers, &backup.file, progress)
+                    .await
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn download_backup(
+        &self,
+        id: i64,
+        to: &Path,
+        progress: OnProgress<'_>,
+    ) -> Result<()> {
+        let (api, path) = (&self.api, &format!("/v1/backups/{id}"));
+        self.with_session(|session| async move { api.download(path, &session, to, progress).await })
+            .await
+    }
+
+    /// Also fine if it is gone already
+    pub async fn delete_backup(&self, id: i64) -> Result<()> {
+        let path = format!("/v1/backups/{id}");
+        match self.authed(Method::DELETE, &path, None).await {
+            Ok(_) | Err(AimeError::BackupGone) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn authed(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
+        let (api, method, body) = (&self.api, &method, body.as_ref());
+        self.with_session(|session| async move {
+            api.call(method.clone(), path, Some(&session), body).await
+        })
+        .await
+    }
+
     /// Runs a request with the current session and once more with a new one if the server refuses
     /// it. That is safe for every route: the session is checked before anything else happens.
-    async fn authed(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
+    async fn with_session<T, F>(&self, request: impl Fn(String) -> F) -> Result<T>
+    where
+        F: Future<Output = std::result::Result<T, ApiError>>,
+    {
         let device = self.device()?.ok_or(AimeError::LoggedOut)?;
         let current = self.state().session.clone();
         let session = match current {
@@ -316,19 +388,13 @@ impl AimeClient {
             None => self.renew_session(device.id, None).await?,
         };
 
-        let result = self
-            .api
-            .call(method.clone(), path, Some(&session), body.as_ref())
-            .await;
+        let result = request(session.clone()).await;
         if !matches!(result, Err(ApiError::SessionRejected)) {
             return Ok(result?);
         }
 
         let session = self.renew_session(device.id, Some(&session)).await?;
-        Ok(self
-            .api
-            .call(method, path, Some(&session), body.as_ref())
-            .await?)
+        Ok(request(session).await?)
     }
 
     /// `rejected` is the token the server refused, a parallel call may have replaced it already

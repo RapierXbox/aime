@@ -1,0 +1,647 @@
+//! Devices with real databases and a server that keeps the rules of the backend, until told otherwise
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU32, Ordering::SeqCst},
+        Arc, Mutex,
+    },
+};
+
+use async_trait::async_trait;
+use serde_json::json;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+use super::{
+    files::{self, CopyKind},
+    schema, BackupActivity, BackupProblem, BackupServer, Backups, NewBackup, OnProgress,
+    ServerBackup, ServerBackups,
+};
+use crate::{
+    aime::{client::SecretStore, AimeError},
+    AppError, DbPool, MIGRATOR,
+};
+
+pub struct TestDir(pub PathBuf);
+
+impl TestDir {
+    pub fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "aime-backup-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, SeqCst)
+        );
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default)]
+struct Stored {
+    backups: Vec<(ServerBackup, Vec<u8>)>,
+    versions: i64,
+    downloads: u32,
+    /// answers the next upload or download with this instead
+    fail_next: Option<AimeError>,
+}
+
+#[derive(Clone, Default)]
+struct Server(Arc<Mutex<Stored>>);
+
+#[async_trait]
+impl BackupServer for Server {
+    async fn list(&self) -> Result<ServerBackups, AimeError> {
+        let stored = self.0.lock().unwrap();
+        Ok(ServerBackups {
+            backups: stored.backups.iter().rev().map(|it| it.0.clone()).collect(),
+            next_version: stored.versions + 1,
+            storage_used_bytes: stored.backups.iter().map(|it| it.0.size_bytes).sum(),
+        })
+    }
+
+    async fn upload(&self, backup: &NewBackup, progress: OnProgress<'_>) -> Result<(), AimeError> {
+        let mut stored = self.0.lock().unwrap();
+        if let Some(e) = stored.fail_next.take() {
+            return Err(e);
+        }
+        if backup.version != stored.versions + 1 {
+            return Err(AimeError::BackupConflict);
+        }
+        let blob = fs::read(&backup.file).unwrap();
+        progress(blob.len() as u64);
+        stored.versions += 1;
+        let backup = ServerBackup {
+            // not the version, to notice when they are mixed up
+            id: 100 + backup.version,
+            version: backup.version,
+            kind: "full".into(),
+            size_bytes: blob.len() as i64,
+            meta: serde_json::from_str(&backup.meta).unwrap(),
+            created_at: chrono::Utc::now(),
+        };
+        stored.backups.push((backup, blob));
+        Ok(())
+    }
+
+    async fn download(
+        &self,
+        id: i64,
+        to: &Path,
+        progress: OnProgress<'_>,
+    ) -> Result<(), AimeError> {
+        let mut stored = self.0.lock().unwrap();
+        stored.downloads += 1;
+        let blob = &stored.backups.iter().find(|it| it.0.id == id).unwrap().1;
+        let failure = stored.fail_next.clone();
+        // what arrived before the connection was lost stays there
+        let part = if failure.is_some() { 1000 } else { blob.len() };
+        fs::write(to, &blob[..part]).unwrap();
+        progress(part as u64);
+        stored.fail_next = None;
+        failure.map_or(Ok(()), Err)
+    }
+
+    async fn delete(&self, id: i64) -> Result<(), AimeError> {
+        self.0.lock().unwrap().backups.retain(|it| it.0.id != id);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Keyring(Arc<Mutex<Option<String>>>);
+
+impl SecretStore for Keyring {
+    fn load(&self) -> Result<Option<String>, AppError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn save(&self, secret: &str) -> Result<(), AppError> {
+        *self.0.lock().unwrap() = Some(secret.to_owned());
+        Ok(())
+    }
+    fn delete(&self) -> Result<(), AppError> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+/// The files, the keyring and the running app of one device
+struct Device {
+    dir: TestDir,
+    keyring: Keyring,
+    server: Server,
+    db: DbPool,
+    backups: Arc<Backups>,
+    activities: Arc<Mutex<Vec<BackupActivity>>>,
+}
+
+async fn open(path: &Path) -> DbPool {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    SqlitePoolOptions::new()
+        .connect_with(options)
+        .await
+        .unwrap()
+}
+
+impl Device {
+    async fn new(server: &Server) -> Self {
+        Self::start(TestDir::new(), Keyring::default(), server.clone()).await
+    }
+
+    /// What setup() of the app does
+    async fn start(dir: TestDir, keyring: Keyring, server: Server) -> Self {
+        let (path, copies) = (dir.0.join("aime.sqlite"), dir.0.join("backup"));
+        let changed = files::change_database(&path, &copies).await;
+        let db = open(&path).await;
+        MIGRATOR.run(&db).await.unwrap();
+        let activities = Arc::new(Mutex::new(Vec::new()));
+        let seen = activities.clone();
+        let backups = Arc::new(Backups::new(
+            db.clone(),
+            copies,
+            Box::new(server.clone()),
+            Box::new(keyring.clone()),
+            Box::new(move |activity| seen.lock().unwrap().push(activity)),
+            changed.err(),
+        ));
+        Self {
+            dir,
+            keyring,
+            server,
+            db,
+            backups,
+            activities,
+        }
+    }
+
+    async fn restart(self) -> Self {
+        self.db.close().await;
+        Self::start(self.dir, self.keyring, self.server).await
+    }
+
+    fn turn_on(&self) -> String {
+        let key = self.backups.new_key().unwrap();
+        self.backups.keep_new_key().unwrap();
+        key.words.join(" ")
+    }
+
+    async fn write(&self, subject: &str) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO email_accounts (id, email, account_name, account_config)
+             VALUES (1, 'me@example.com', 'me', '{}');
+             INSERT INTO messages (account_id, provider_msg_id, subject) VALUES (1, $1, $1);
+             INSERT INTO message_contents (account_id, provider_msg_id, mime_type, body)
+             VALUES (1, $1, 'text/plain', 'the body');
+             INSERT INTO message_embeddings (account_id, provider_msg_id, model, dim, vector)
+             VALUES (1, $1, 'model', 1, x'0000803f');",
+        )
+        .bind(subject)
+        .execute(&self.db)
+        .await
+        .unwrap();
+    }
+
+    /// The mails that are there with everything that belongs to them
+    async fn mails(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT subject FROM messages
+             JOIN message_contents USING (account_id, provider_msg_id)
+             JOIN message_embeddings USING (account_id, provider_msg_id)
+             ORDER BY subject",
+        )
+        .fetch_all(&self.db)
+        .await
+        .unwrap()
+    }
+
+    async fn set_search(&self, value: &str) {
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('mail_search', ?)")
+            .bind(value)
+            .execute(&self.db)
+            .await
+            .unwrap();
+    }
+
+    async fn search(&self) -> Option<String> {
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'mail_search'")
+            .fetch_optional(&self.db)
+            .await
+            .unwrap()
+    }
+
+    /// kind and name, newest first
+    fn copies(&self) -> Vec<(CopyKind, String)> {
+        let copies = self.backups.status().unwrap().copies;
+        copies.into_iter().map(|it| (it.kind, it.name)).collect()
+    }
+
+    fn work_dir(&self) -> PathBuf {
+        self.dir.0.join("backup/tmp")
+    }
+
+    async fn newest(&self) -> i64 {
+        self.backups.list().await.unwrap().backups[0].id
+    }
+
+    /// A restore that has to fail with this error and change nothing
+    async fn cannot_restore(&self, id: i64, error: AimeError) {
+        let (mails, copies) = (self.mails().await, self.copies());
+        assert_eq!(self.backups.restore(id).await, Err(error.clone()));
+        assert_eq!(
+            self.backups.status().unwrap().activity,
+            BackupActivity::Failed { error }
+        );
+        assert_eq!(self.mails().await, mails);
+        assert_eq!(self.copies(), copies);
+        assert!(!self.work_dir().exists());
+    }
+}
+
+/// A server with one backup, and the device it is from
+async fn one_backup() -> (Server, Device, String) {
+    let server = Server::default();
+    let laptop = Device::new(&server).await;
+    laptop.write("hello").await;
+    let words = laptop.turn_on();
+    laptop.backups.create().await.unwrap();
+    (server, laptop, words)
+}
+
+#[tokio::test]
+async fn a_new_device_gets_the_mail_of_another_one() {
+    let server = Server::default();
+    let laptop = Device::new(&server).await;
+    laptop.write("hello").await;
+    laptop.set_search("on").await;
+
+    assert!(!laptop.backups.status().unwrap().enabled);
+    assert_eq!(
+        laptop.backups.create().await,
+        Err(AimeError::BackupKeyMissing)
+    );
+    let words = laptop.turn_on();
+    laptop.backups.create().await.unwrap();
+    laptop.write("not in the backup").await;
+    assert!(!laptop.work_dir().exists());
+
+    let desktop = Device::new(&server).await;
+    desktop.write("own mail").await;
+    desktop.backups.enter_key(&words).await.unwrap();
+    let id = desktop.newest().await;
+    desktop.backups.restore(id).await.unwrap();
+    assert!(!desktop.work_dir().exists());
+
+    // only downloaded so far, a restart alone does not change that
+    let desktop = desktop.restart().await;
+    assert_eq!(desktop.mails().await, ["own mail"]);
+    let copies = desktop.copies();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].0, CopyKind::Downloaded);
+
+    desktop.backups.use_copy(&copies[0].1).await.unwrap();
+    let desktop = desktop.restart().await;
+    assert_eq!(desktop.mails().await, ["hello"]);
+    // the other device sends mail to the server for the search, this one was not asked
+    assert_eq!(desktop.search().await, None);
+    assert_eq!(desktop.backups.status().unwrap().activity, BackupActivity::Idle);
+
+    // and back, nothing is lost on the way
+    desktop.write("after the restore").await;
+    let copies = desktop.copies();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].0, CopyKind::Replaced);
+    desktop.backups.use_copy(&copies[0].1).await.unwrap();
+    let desktop = desktop.restart().await;
+    assert_eq!(desktop.mails().await, ["own mail"]);
+    let copies = desktop.copies();
+    assert_eq!(copies.len(), 1);
+
+    desktop.backups.delete_copy(&copies[0].1).unwrap();
+    assert!(desktop.copies().is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_keeps_the_settings_of_the_device() {
+    let (_server, laptop, _) = one_backup().await;
+    laptop.set_search("on").await;
+    laptop.backups.create().await.unwrap();
+    laptop.set_search("off").await;
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    laptop
+        .backups
+        .use_copy(&laptop.copies()[0].1)
+        .await
+        .unwrap();
+    assert_eq!(laptop.restart().await.search().await.as_deref(), Some("off"));
+}
+
+#[tokio::test]
+async fn the_steps_of_a_backup_and_a_restore_are_reported() {
+    let (_server, laptop, _) = one_backup().await;
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    let steps: Vec<String> = laptop
+        .activities
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|it| match it {
+            BackupActivity::Running { step, percent } => format!("{step:?} {percent}"),
+            it => format!("{it:?}"),
+        })
+        .collect();
+    let expected = [
+        "Copying 0",
+        "Encrypting 0",
+        "Encrypting 100",
+        "Uploading 0",
+        "Uploading 100",
+        "Idle",
+        "Downloading 0",
+        "Downloading 100",
+        "Decrypting 0",
+        "Decrypting 100",
+        "Checking 0",
+        "Idle",
+    ];
+    assert_eq!(steps, expected);
+}
+
+#[tokio::test]
+async fn a_wrong_key_is_noticed_before_anything_happens() {
+    let (server, laptop, words) = one_backup().await;
+    let desktop = Device::new(&server).await;
+    let other = super::key::BackupKey::generate();
+
+    for (words, error) in [
+        ("not a key", AimeError::InvalidBackupKey),
+        (&*other.words(), AimeError::WrongBackupKey),
+    ] {
+        assert_eq!(desktop.backups.enter_key(words).await, Err(error));
+        assert!(!desktop.backups.status().unwrap().enabled);
+        assert_eq!(*desktop.keyring.0.lock().unwrap(), None);
+    }
+
+    // a new key although there are backups already: they are listed, but only for their own key
+    let list = desktop.backups.list().await.unwrap();
+    assert_eq!(list.backups[0].problem, Some(BackupProblem::NoKey));
+    desktop.turn_on();
+    let list = desktop.backups.list().await.unwrap();
+    assert_eq!(list.backups[0].problem, Some(BackupProblem::OtherKey));
+    let id = list.backups[0].id;
+    desktop.cannot_restore(id, AimeError::WrongBackupKey).await;
+    assert_eq!(server.0.lock().unwrap().downloads, 0);
+
+    // the key in use is never replaced by accident
+    assert_eq!(
+        desktop.backups.enter_key(&words).await,
+        Err(AimeError::BackupKeyExists)
+    );
+    desktop.backups.new_key().unwrap();
+    assert_eq!(
+        desktop.backups.keep_new_key(),
+        Err(AimeError::BackupKeyExists)
+    );
+    desktop.backups.forget_key().unwrap();
+    desktop.backups.enter_key(&words).await.unwrap();
+    let desktop = desktop.restart().await;
+    assert_eq!(desktop.backups.list().await.unwrap().backups[0].problem, None);
+    drop(laptop);
+}
+
+#[tokio::test]
+async fn a_server_that_changes_a_backup_is_noticed() {
+    let (server, laptop, _) = one_backup().await;
+    laptop.write("second").await;
+    laptop.backups.create().await.unwrap();
+    let id = laptop.newest().await;
+    let (old, new) = {
+        let stored = server.0.lock().unwrap();
+        (stored.backups[0].clone(), stored.backups[1].clone())
+    };
+
+    let mut one_bit = new.clone();
+    one_bit.1[5000] ^= 1;
+    let mut cut = new.clone();
+    cut.1.truncate(4096);
+    let mut other_blob = new.clone();
+    other_blob.1 = old.1.clone();
+    // the old backup with everything that belongs to it, as if it was the new one
+    let mut replayed = old.clone();
+    (replayed.0.id, replayed.0.version) = (new.0.id, new.0.version);
+    let mut other_date = new.clone();
+    other_date.0.meta["created_at"] = json!(4_000_000_000_i64);
+
+    for changed in [one_bit, cut, other_blob, replayed, other_date] {
+        server.0.lock().unwrap().backups[1] = changed;
+        laptop.cannot_restore(id, AimeError::BackupDamaged).await;
+    }
+
+    let mut delta = new.clone();
+    delta.0.kind = "delta".into();
+    let mut newer = new.clone();
+    newer.0.meta["format"] = json!(2);
+    let mut newer_schema = new.clone();
+    newer_schema.0.meta["schema"] = json!(schema() + 1);
+    let mut unreadable = new.clone();
+    unreadable.0.meta = json!({});
+    for changed in [delta, newer, newer_schema, unreadable] {
+        server.0.lock().unwrap().backups[1] = changed;
+        laptop.cannot_restore(id, AimeError::BackupTooNew).await;
+    }
+
+    server.0.lock().unwrap().backups[1] = new;
+    laptop.backups.restore(id).await.unwrap();
+    assert_eq!(laptop.backups.status().unwrap().activity, BackupActivity::Idle);
+}
+
+#[tokio::test]
+async fn an_interrupted_transfer_leaves_nothing_behind() {
+    let (server, laptop, _) = one_backup().await;
+    server.0.lock().unwrap().fail_next = Some(AimeError::Unreachable);
+    assert_eq!(laptop.backups.create().await, Err(AimeError::Unreachable));
+    assert!(!laptop.work_dir().exists());
+    assert_eq!(laptop.backups.list().await.unwrap().backups.len(), 1);
+
+    server.0.lock().unwrap().fail_next = Some(AimeError::Unreachable);
+    let id = laptop.newest().await;
+    laptop.cannot_restore(id, AimeError::Unreachable).await;
+
+    // the app was closed in the middle of it
+    fs::create_dir_all(laptop.work_dir()).unwrap();
+    fs::write(laptop.work_dir().join("blob"), "half").unwrap();
+    let laptop = laptop.restart().await;
+    assert!(!laptop.work_dir().exists());
+    assert_eq!(laptop.mails().await, ["hello"]);
+    laptop.backups.create().await.unwrap();
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+}
+
+#[tokio::test]
+async fn only_one_backup_or_restore_runs() {
+    let (_server, laptop, _) = one_backup().await;
+    let id = laptop.newest().await;
+    let (first, second) = tokio::join!(laptop.backups.create(), laptop.backups.restore(id));
+    assert_eq!((first, second), (Ok(()), Err(AimeError::BackupRunning)));
+    assert_eq!(laptop.backups.status().unwrap().activity, BackupActivity::Idle);
+}
+
+#[tokio::test]
+async fn a_change_of_the_database_goes_on_after_a_crash() {
+    let (_server, laptop, _) = one_backup().await;
+    laptop.write("second").await;
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    laptop
+        .backups
+        .use_copy(&laptop.copies()[0].1)
+        .await
+        .unwrap();
+    // the old database was moved away, then the power went out
+    laptop.db.close().await;
+    let backup = laptop.dir.0.join("backup");
+    fs::rename(
+        laptop.dir.0.join("aime.sqlite"),
+        backup.join("replaced-1.sqlite"),
+    )
+    .unwrap();
+
+    let laptop = laptop.restart().await;
+    assert_eq!(laptop.mails().await, ["hello"]);
+    laptop.backups.use_copy("replaced-1.sqlite").await.unwrap();
+    assert_eq!(laptop.restart().await.mails().await, ["hello", "second"]);
+}
+
+#[tokio::test]
+async fn a_database_in_use_is_not_replaced() {
+    let (_server, laptop, _) = one_backup().await;
+    laptop.write("second").await;
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    let copies = laptop.copies();
+    laptop.backups.use_copy(&copies[0].1).await.unwrap();
+
+    // another instance of the app still has it open
+    let other = open(&laptop.dir.0.join("aime.sqlite")).await;
+    let mut transaction = other.begin().await.unwrap();
+    sqlx::query("DELETE FROM drafts")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let laptop = laptop.restart().await;
+    transaction.commit().await.unwrap();
+    assert_eq!(
+        laptop.backups.status().unwrap().activity,
+        BackupActivity::Failed {
+            error: AimeError::Database
+        }
+    );
+    assert_eq!(laptop.mails().await, ["hello", "second"]);
+    assert_eq!(laptop.copies(), copies);
+    other.close().await;
+
+    // not at the next start either, only when asked again
+    let laptop = laptop.restart().await;
+    assert_eq!(laptop.mails().await, ["hello", "second"]);
+    laptop.backups.use_copy(&copies[0].1).await.unwrap();
+    assert_eq!(laptop.restart().await.mails().await, ["hello"]);
+}
+
+#[tokio::test]
+async fn a_copy_is_found_by_its_name_only() {
+    let (_server, laptop, _) = one_backup().await;
+    for name in ["../aime.sqlite", "aime.sqlite", "", "replaced-x.sqlite"] {
+        assert_eq!(
+            laptop.backups.delete_copy(name),
+            Err(AimeError::BackupGone)
+        );
+        assert_eq!(
+            laptop.backups.use_copy(name).await,
+            Err(AimeError::BackupGone)
+        );
+    }
+    assert_eq!(laptop.mails().await, ["hello"]);
+}
+
+#[tokio::test]
+async fn backups_of_other_versions_and_systems() {
+    let device = Device::new(&Server::default()).await;
+    device.write("hello").await;
+    let copy = device.dir.0.join("copy.sqlite");
+    let mut changes = 0;
+    let mut change = async |sql: &str| {
+        changes += 1;
+        let _ = fs::remove_file(&copy);
+        files::snapshot(&device.db, &copy).await.unwrap();
+        let db = open(&copy).await;
+        sqlx::raw_sql(sql).execute(&db).await.unwrap();
+        db.close().await;
+        files::prepare(&copy).await
+    };
+
+    assert_eq!(change("").await, Ok(()));
+    // before there was a search
+    let older = "DROP TRIGGER message_subject_changed;
+                 DROP TRIGGER message_body_changed;
+                 DROP TRIGGER message_body_added;
+                 DROP TABLE message_embeddings;
+                 DROP TABLE settings;
+                 DELETE FROM _sqlx_migrations WHERE version >= 6;";
+    assert_eq!(change(older).await, Ok(()));
+
+    // from a system with other line ends
+    use sha2::{Digest, Sha384};
+    let first = MIGRATOR.iter().next().unwrap();
+    let lf = first.sql.replace("\r\n", "\n");
+    for sql in [lf.replace('\n', "\r\n"), lf] {
+        let checksum = format!("{:x}", Sha384::digest(sql));
+        let sql = format!(
+            "UPDATE _sqlx_migrations SET checksum = x'{checksum}' WHERE version = {}",
+            first.version
+        );
+        assert_eq!(change(&sql).await, Ok(()));
+    }
+
+    let newer = "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (9999, 'from the future', 1, x'00', 0)";
+    assert_eq!(change(newer).await, Err(AimeError::BackupTooNew));
+    let other = "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1";
+    assert_eq!(change(other).await, Err(AimeError::BackupDamaged));
+    assert_eq!(changes, 6);
+}
+
+/// Everything in the database is in the backup. A new table that keeps something this device is
+/// identified by, or a login, must not get in there: it belongs into the keyring.
+#[tokio::test]
+async fn no_table_with_secrets_of_the_device() {
+    let device = Device::new(&Server::default()).await;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name",
+    )
+    .fetch_all(&device.db)
+    .await
+    .unwrap();
+    let known = [
+        "_sqlx_migrations",
+        "draft_attempts",
+        "drafts",
+        "email_accounts",
+        "labels",
+        "message_contents",
+        "message_embeddings",
+        "message_has_label",
+        "messages",
+        "settings",
+    ];
+    assert_eq!(tables, known);
+}
