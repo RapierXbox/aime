@@ -160,10 +160,7 @@ pub async fn snapshot(db: &DbPool, to: &Path) -> Result<()> {
     let to = to
         .to_str()
         .ok_or_else(|| io::Error::other("the path is not utf-8"))?;
-    sqlx::query("VACUUM INTO ?")
-        .bind(to)
-        .execute(db)
-        .await?;
+    sqlx::query("VACUUM INTO ?").bind(to).execute(db).await?;
     Ok(())
 }
 
@@ -200,12 +197,14 @@ async fn accept_other_line_ends(db: &DbPool) -> Result<()> {
     for migration in MIGRATOR.iter() {
         let lf = migration.sql.replace("\r\n", "\n");
         for sql in [lf.replace('\n', "\r\n"), lf] {
-            sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ? AND checksum = ?")
-                .bind(&*migration.checksum)
-                .bind(migration.version)
-                .bind(Sha384::digest(sql).as_slice())
-                .execute(db)
-                .await?;
+            sqlx::query(
+                "UPDATE _sqlx_migrations SET checksum = ? WHERE version = ? AND checksum = ?",
+            )
+            .bind(&*migration.checksum)
+            .bind(migration.version)
+            .bind(Sha384::digest(sql).as_slice())
+            .execute(db)
+            .await?;
         }
     }
     Ok(())
@@ -220,7 +219,9 @@ pub async fn keep_settings(db: &DbPool, file: &Path) -> Result<()> {
 
     let copy = open(file).await?;
     let mut tx = copy.begin().await?;
-    sqlx::query("DELETE FROM settings").execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM settings")
+        .execute(&mut *tx)
+        .await?;
     for (key, value) in settings {
         sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
             .bind(key)

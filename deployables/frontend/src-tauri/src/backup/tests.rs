@@ -315,7 +315,10 @@ async fn a_new_device_gets_the_mail_of_another_one() {
     assert_eq!(desktop.mails().await, ["hello"]);
     // the other device sends mail to the server for the search, this one was not asked
     assert_eq!(desktop.search().await, None);
-    assert_eq!(desktop.backups.status().unwrap().activity, BackupActivity::Idle);
+    assert_eq!(
+        desktop.backups.status().unwrap().activity,
+        BackupActivity::Idle
+    );
 
     // and back, nothing is lost on the way
     desktop.write("after the restore").await;
@@ -344,7 +347,10 @@ async fn a_restore_keeps_the_settings_of_the_device() {
         .use_copy(&laptop.copies()[0].1)
         .await
         .unwrap();
-    assert_eq!(laptop.restart().await.search().await.as_deref(), Some("off"));
+    assert_eq!(
+        laptop.restart().await.search().await.as_deref(),
+        Some("off")
+    );
 }
 
 #[tokio::test]
@@ -416,7 +422,10 @@ async fn a_wrong_key_is_noticed_before_anything_happens() {
     desktop.backups.forget_key().unwrap();
     desktop.backups.enter_key(&words).await.unwrap();
     let desktop = desktop.restart().await;
-    assert_eq!(desktop.backups.list().await.unwrap().backups[0].problem, None);
+    assert_eq!(
+        desktop.backups.list().await.unwrap().backups[0].problem,
+        None
+    );
     drop(laptop);
 }
 
@@ -463,7 +472,10 @@ async fn a_server_that_changes_a_backup_is_noticed() {
 
     server.0.lock().unwrap().backups[1] = new;
     laptop.backups.restore(id).await.unwrap();
-    assert_eq!(laptop.backups.status().unwrap().activity, BackupActivity::Idle);
+    assert_eq!(
+        laptop.backups.status().unwrap().activity,
+        BackupActivity::Idle
+    );
 }
 
 #[tokio::test]
@@ -494,7 +506,10 @@ async fn only_one_backup_or_restore_runs() {
     let id = laptop.newest().await;
     let (first, second) = tokio::join!(laptop.backups.create(), laptop.backups.restore(id));
     assert_eq!((first, second), (Ok(()), Err(AimeError::BackupRunning)));
-    assert_eq!(laptop.backups.status().unwrap().activity, BackupActivity::Idle);
+    assert_eq!(
+        laptop.backups.status().unwrap().activity,
+        BackupActivity::Idle
+    );
 }
 
 #[tokio::test]
@@ -560,10 +575,7 @@ async fn a_database_in_use_is_not_replaced() {
 async fn a_copy_is_found_by_its_name_only() {
     let (_server, laptop, _) = one_backup().await;
     for name in ["../aime.sqlite", "aime.sqlite", "", "replaced-x.sqlite"] {
-        assert_eq!(
-            laptop.backups.delete_copy(name),
-            Err(AimeError::BackupGone)
-        );
+        assert_eq!(laptop.backups.delete_copy(name), Err(AimeError::BackupGone));
         assert_eq!(
             laptop.backups.use_copy(name).await,
             Err(AimeError::BackupGone)
@@ -611,7 +623,8 @@ async fn backups_of_other_versions_and_systems() {
         assert_eq!(change(&sql).await, Ok(()));
     }
 
-    let newer = "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+    let newer =
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
                  VALUES (9999, 'from the future', 1, x'00', 0)";
     assert_eq!(change(newer).await, Err(AimeError::BackupTooNew));
     let other = "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1";

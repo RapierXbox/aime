@@ -321,11 +321,7 @@ impl AimeClient {
         Ok(json(self.authed(Method::GET, "/v1/backups", None).await?).await?)
     }
 
-    pub async fn upload_backup(
-        &self,
-        backup: &NewBackup,
-        progress: OnProgress<'_>,
-    ) -> Result<()> {
+    pub async fn upload_backup(&self, backup: &NewBackup, progress: OnProgress<'_>) -> Result<()> {
         let mut headers = HeaderMap::new();
         for (name, value) in [
             ("x-backup-version", &backup.version.to_string()),

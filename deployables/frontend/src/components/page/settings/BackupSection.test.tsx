@@ -167,7 +167,9 @@ it("follows a backup from the start to the new list", async () => {
   expect(commands.backupCreate).toHaveBeenCalledOnce();
 
   await report({ kind: "Running", step: "Uploading", percent: 40 });
-  const progress = screen.getByRole("progressbar", { name: "Uploading" });
+  const progress = await screen.findByRole("progressbar", {
+    name: "Uploading",
+  });
   expect(progress.getAttribute("aria-valuenow")).toBe("40");
   const button = screen.getByRole("button", { name: "Back up now" });
   expect((button as HTMLButtonElement).disabled).toBe(true);
@@ -192,7 +194,9 @@ it("says why a backup did not work", async () => {
   ] as const) {
     setStatus({ enabled: true, activity: { kind: "Failed", error } });
     await report({ kind: "Failed", error });
-    expect(screen.getByRole("alert").textContent).toMatch(message);
+    expect((await screen.findByText(message)).getAttribute("role")).toBe(
+      "alert",
+    );
   }
   expect(screen.getByText(/are as they were/)).toBeTruthy();
 });

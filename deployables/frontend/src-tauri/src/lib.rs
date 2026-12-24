@@ -184,8 +184,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     // changes to another copy of the database if a restore was confirmed before the restart
     let backup_dir = sqlx_dir.with_file_name("backup");
-    let restored =
-        async_runtime::block_on(backup::files::change_database(&sqlx_dir, &backup_dir));
+    let restored = async_runtime::block_on(backup::files::change_database(&sqlx_dir, &backup_dir));
 
     // connect_lazy needs an async context
     let pres: Result<_, AppError> = async_runtime::block_on(async {
