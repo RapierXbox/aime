@@ -419,8 +419,8 @@ fn parse_redirect(
         .split_whitespace()
         .nth(1)
         .ok_or(crate::AppError::OAuth)?;
-    let url = Url::parse(&format!("http://localhost{endpoint}"))
-        .map_err(|_| crate::AppError::OAuth)?;
+    let url =
+        Url::parse(&format!("http://localhost{endpoint}")).map_err(|_| crate::AppError::OAuth)?;
     let query_params = url.query_pairs().collect::<HashMap<_, _>>();
 
     let state = query_params
