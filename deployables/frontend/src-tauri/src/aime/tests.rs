@@ -1,0 +1,728 @@
+//! The client against a fake server that keeps the rules of deployables/backend/internal/httpapi
+
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU32, Ordering::SeqCst},
+        Arc, Mutex,
+    },
+};
+
+use axum::{
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use base64::{prelude::BASE64_STANDARD, Engine};
+use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
+use serde_json::{json, Value};
+
+use super::{
+    client::{AimeClient, DeviceStore},
+    device_key::{DeviceKey, CHALLENGE_CONTEXT},
+    AimeAuth, AimeError, LoginMethod,
+};
+use crate::AppError;
+
+const EMAIL: &str = "test@example.com";
+const PASSWORD: &str = "correct horse battery staple";
+
+#[derive(Clone, Default)]
+struct MemoryStore {
+    device: Arc<Mutex<Option<String>>>,
+    broken: bool,
+}
+
+impl DeviceStore for MemoryStore {
+    fn load(&self) -> Result<Option<String>, AppError> {
+        Ok(self.device.lock().unwrap().clone())
+    }
+    fn save(&self, device: &str) -> Result<(), AppError> {
+        if self.broken {
+            return Err(AppError::KeyringSaveError);
+        }
+        *self.device.lock().unwrap() = Some(device.to_owned());
+        Ok(())
+    }
+    fn delete(&self) -> Result<(), AppError> {
+        *self.device.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Backend {
+    password: Option<String>,
+    enrollment_tokens: Vec<String>,
+    /// name and public key
+    devices: HashMap<i64, (String, Vec<u8>)>,
+    challenges: HashMap<i64, (i64, String)>,
+    /// token to device
+    sessions: HashMap<String, i64>,
+    next_id: i64,
+    opened_sessions: u32,
+    /// refuses the next signature with this message
+    refuse_verify: Option<&'static str>,
+    /// answers the next request with this instead
+    fail_next: Option<(StatusCode, Option<&'static str>)>,
+}
+
+type Shared = Arc<Mutex<Backend>>;
+
+impl Backend {
+    fn id(&mut self) -> i64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn enrollment_token(&mut self) -> String {
+        let token = format!("enroll-{}", self.id());
+        self.enrollment_tokens.push(token.clone());
+        token
+    }
+
+    fn session_device(&self, headers: &HeaderMap) -> Result<i64, Response> {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|it| it.to_str().ok()?.strip_prefix("Bearer "))
+            .and_then(|token| self.sessions.get(token).copied())
+            .ok_or_else(|| {
+                let auth = [(header::WWW_AUTHENTICATE, r#"Bearer realm="aime""#)];
+                (auth, error(StatusCode::UNAUTHORIZED, "unauthorized")).into_response()
+            })
+    }
+
+    fn check_password(&self, password: &Value) -> Result<(), Response> {
+        match self.password.as_deref() == password.as_str() && self.password.is_some() {
+            true => Ok(()),
+            false => Err(error(StatusCode::UNAUTHORIZED, "invalid password")),
+        }
+    }
+}
+
+fn error(code: StatusCode, message: &str) -> Response {
+    (code, Json(json!({ "error": message }))).into_response()
+}
+
+async fn fail_next(State(backend): State<Shared>, request: Request, next: Next) -> Response {
+    let failure = backend.lock().unwrap().fail_next.take();
+    let Some((code, retry_after)) = failure else {
+        return next.run(request).await;
+    };
+    let mut response = error(code, "too many requests");
+    if let Some(secs) = retry_after {
+        let headers = response.headers_mut();
+        headers.insert(header::RETRY_AFTER, secs.parse().unwrap());
+    }
+    response
+}
+
+fn router(backend: Shared) -> Router {
+    type Answer = Result<Response, Response>;
+
+    Router::new()
+        .route(
+            "/v1/accounts",
+            post(async |State(b): State<Shared>, Json(req): Json<Value>| {
+                let mut b = b.lock().unwrap();
+                if b.password.is_some() {
+                    return error(StatusCode::CONFLICT, "email already registred");
+                }
+                if req["password"].as_str().unwrap().len() < 12 {
+                    return error(StatusCode::BAD_REQUEST, "password too short");
+                }
+                b.password = Some(req["password"].as_str().unwrap().to_owned());
+                (StatusCode::CREATED, Json(json!({ "account_id": 1 }))).into_response()
+            }),
+        )
+        .route(
+            "/v1/auth/password",
+            post(
+                async |State(b): State<Shared>, Json(req): Json<Value>| -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.check_password(&req["password"])?;
+                    let token = b.enrollment_token();
+                    let body =
+                        json!({ "enrollment_token": token, "expires_at": "2030-01-01T00:00:00Z" });
+                    Ok(Json(body).into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/enrollment-tokens",
+            post(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    b.check_password(&req["password"])?;
+                    let token = b.enrollment_token();
+                    let body =
+                        json!({ "enrollment_token": token, "expires_at": "2030-01-01T00:00:00Z" });
+                    Ok((StatusCode::CREATED, Json(body)).into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/devices",
+            post(async |State(b): State<Shared>, Json(req): Json<Value>| {
+                let mut b = b.lock().unwrap();
+                let token = req["enrollment_token"].as_str().unwrap();
+                let Some(i) = b.enrollment_tokens.iter().position(|it| it == token) else {
+                    return error(StatusCode::UNAUTHORIZED, "invalid enrollment token");
+                };
+                b.enrollment_tokens.remove(i);
+                let public_key = BASE64_STANDARD
+                    .decode(req["public_key"].as_str().unwrap())
+                    .unwrap();
+                assert_eq!(public_key.len(), 1952);
+                let id = b.id();
+                let name = req["name"].as_str().unwrap().to_owned();
+                b.devices.insert(id, (name, public_key));
+                (StatusCode::CREATED, Json(json!({ "device_id": id }))).into_response()
+            })
+            .get(
+                async |State(b): State<Shared>, headers: HeaderMap| -> Answer {
+                    let b = b.lock().unwrap();
+                    let current = b.session_device(&headers)?;
+                    let devices: Vec<Value> = b
+                        .devices
+                        .iter()
+                        .map(|(id, (name, _))| {
+                            json!({ "id": id, "name": name, "pq_alg": "ml-dsa-65",
+                            "created_at": "2026-01-01T00:00:00Z", "current": *id == current })
+                        })
+                        .collect();
+                    Ok(Json(json!({ "devices": devices })).into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/devices/{id}",
+            delete(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Path(id): Path<i64>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    if b.devices.remove(&id).is_none() {
+                        return Err(error(StatusCode::NOT_FOUND, "unknown device"));
+                    }
+                    b.sessions.retain(|_, device| *device != id);
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                },
+            )
+            .patch(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Path(id): Path<i64>,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    let device = b
+                        .devices
+                        .get_mut(&id)
+                        .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown device"))?;
+                    device.0 = req["name"].as_str().unwrap().to_owned();
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/auth/challange",
+            post(async |State(b): State<Shared>, Json(req): Json<Value>| {
+                let mut b = b.lock().unwrap();
+                let device = req["device_id"].as_i64().unwrap();
+                if !b.devices.contains_key(&device) {
+                    return error(StatusCode::NOT_FOUND, "unknown device");
+                }
+                let id = b.id();
+                let nonce = BASE64_STANDARD.encode([id as u8; 32]);
+                b.challenges.insert(id, (device, nonce.clone()));
+                let body = json!({ "challange_id": id, "nonce": nonce });
+                (StatusCode::CREATED, Json(body)).into_response()
+            }),
+        )
+        .route(
+            "/v1/auth/verify",
+            post(async |State(b): State<Shared>, Json(req): Json<Value>| {
+                let mut b = b.lock().unwrap();
+                let challenge = b.challenges.remove(&req["challange_id"].as_i64().unwrap());
+                let Some((device, nonce)) = challenge.filter(|it| req["nonce"] == it.1) else {
+                    return error(StatusCode::BAD_REQUEST, "invalid challange");
+                };
+                if !verify(
+                    &b.devices[&device].1,
+                    &nonce,
+                    req["signature"].as_str().unwrap(),
+                ) {
+                    return error(StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+                if let Some(message) = b.refuse_verify.take() {
+                    return error(StatusCode::UNAUTHORIZED, message);
+                }
+                let token = format!("session-{}", b.id());
+                b.sessions.insert(token.clone(), device);
+                b.opened_sessions += 1;
+                Json(json!({ "token": token, "expires_at": "2030-01-01T00:00:00Z" }))
+                    .into_response()
+            }),
+        )
+        .route(
+            "/v1/account",
+            get(
+                async |State(b): State<Shared>, headers: HeaderMap| -> Answer {
+                    b.lock().unwrap().session_device(&headers)?;
+                    let body = json!({ "account_id": 1, "email": EMAIL,
+                    "balance_microcredits": -5, "created_at": "2026-01-01T00:00:00Z" });
+                    Ok(Json(body).into_response())
+                },
+            )
+            .delete(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    b.check_password(&req["password"])?;
+                    *b = Backend::default();
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/account/password",
+            post(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    b.check_password(&req["current_password"])?;
+                    b.password = Some(req["new_password"].as_str().unwrap().to_owned());
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                },
+            ),
+        )
+        .layer(middleware::from_fn_with_state(backend.clone(), fail_next))
+        .with_state(backend)
+}
+
+fn verify(public_key: &[u8], nonce: &str, signature: &str) -> bool {
+    let key = EncodedVerifyingKey::<MlDsa65>::try_from(public_key).unwrap();
+    let signature = BASE64_STANDARD.decode(signature).unwrap();
+    VerifyingKey::<MlDsa65>::decode(&key).verify_with_context(
+        &BASE64_STANDARD.decode(nonce).unwrap(),
+        CHALLENGE_CONTEXT,
+        &Signature::try_from(signature.as_slice()).unwrap(),
+    )
+}
+
+struct Server {
+    url: String,
+    backend: Shared,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Server {
+    /// with an account that belongs to EMAIL and PASSWORD
+    async fn start() -> Self {
+        let backend = Shared::default();
+        backend.lock().unwrap().password = Some(PASSWORD.to_owned());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = router(backend.clone());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { url, backend, task }
+    }
+
+    fn device_names(&self) -> Vec<String> {
+        let backend = self.backend.lock().unwrap();
+        backend.devices.values().map(|it| it.0.clone()).collect()
+    }
+}
+
+fn client(url: &str, store: &MemoryStore) -> AimeClient {
+    AimeClient::new(url, Box::new(store.clone()), Box::new(|_| {}))
+}
+
+fn password_login() -> LoginMethod {
+    LoginMethod::Password {
+        email: "Test@Example.com".to_owned(),
+        password: PASSWORD.to_owned(),
+    }
+}
+
+fn logged_in() -> AimeAuth {
+    AimeAuth::LoggedIn {
+        email: Some(EMAIL.to_owned()),
+    }
+}
+
+const LOGGED_OUT: AimeAuth = AimeAuth::LoggedOut {
+    device_removed: false,
+};
+
+#[tokio::test]
+async fn login_survives_a_restart_without_the_password() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+
+    let first = client(&server.url, &store);
+    assert_eq!(first.auth(), Ok(LOGGED_OUT));
+    // the server knows the email in its normalized form, that one is kept
+    assert_eq!(
+        first.log_in(password_login(), "laptop").await,
+        Ok(logged_in())
+    );
+    assert_eq!(server.device_names(), ["laptop"]);
+
+    let restarted = client(&server.url, &store);
+    assert_eq!(restarted.auth(), Ok(logged_in()));
+    assert_eq!(restarted.account().await.unwrap().balance_microcredits, -5);
+    assert_eq!(server.device_names(), ["laptop"]);
+}
+
+#[tokio::test]
+async fn nothing_secret_is_stored_or_printed_besides_the_device_key() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    let client = client(&server.url, &store);
+    client.log_in(password_login(), "laptop").await.unwrap();
+
+    let stored = store.device.lock().unwrap().clone().unwrap();
+    assert!(!stored.contains("session-") && !stored.contains(PASSWORD));
+    // a windows credential holds 2560 bytes of utf-16
+    assert!(stored.len() < 1280);
+    let key: DeviceKey =
+        serde_json::from_value(serde_json::from_str::<Value>(&stored).unwrap()["key"].clone())
+            .unwrap();
+    assert_eq!(format!("{key:?}"), "DeviceKey(..)");
+}
+
+#[tokio::test]
+async fn parallel_calls_renew_a_rejected_session_once() {
+    let server = Server::start().await;
+    let client = client(&server.url, &MemoryStore::default());
+    client.log_in(password_login(), "laptop").await.unwrap();
+
+    // expired or revoked, the server does not tell the difference
+    server.backend.lock().unwrap().sessions.clear();
+    let results = tokio::join!(client.account(), client.devices(), client.account());
+    assert!(results.0.is_ok() && results.1.is_ok() && results.2.is_ok());
+    assert_eq!(server.backend.lock().unwrap().opened_sessions, 2);
+}
+
+#[tokio::test]
+async fn a_wrong_password_neither_logs_in_nor_renews_the_session() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    let client = client(&server.url, &store);
+
+    let wrong = LoginMethod::Password {
+        email: EMAIL.to_owned(),
+        password: "wrong password!!".to_owned(),
+    };
+    assert_eq!(
+        client.log_in(wrong, "laptop").await,
+        Err(AimeError::WrongPassword)
+    );
+    assert_eq!(client.auth(), Ok(LOGGED_OUT));
+    assert!(server.device_names().is_empty());
+
+    client.log_in(password_login(), "laptop").await.unwrap();
+    let result = client
+        .change_password("wrong password!!", "a new password")
+        .await;
+    assert_eq!(result, Err(AimeError::WrongPassword));
+    assert_eq!(server.backend.lock().unwrap().opened_sessions, 1);
+    client
+        .change_password(PASSWORD, "a new password")
+        .await
+        .unwrap();
+    assert!(client
+        .create_enrollment_token("a new password")
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn sign_up_reports_what_is_wrong() {
+    let server = Server::start().await;
+    let client = client(&server.url, &MemoryStore::default());
+    assert_eq!(
+        client.sign_up(EMAIL, PASSWORD).await,
+        Err(AimeError::EmailTaken)
+    );
+
+    server.backend.lock().unwrap().password = None;
+    let short = client.sign_up(EMAIL, "short").await;
+    let message = "password too short".to_owned();
+    assert_eq!(short, Err(AimeError::Rejected { message }));
+    assert_eq!(client.sign_up(EMAIL, PASSWORD).await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_removed_device_is_logged_out_and_told() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    let events = Arc::new(Mutex::new(vec![]));
+    let sink = events.clone();
+    let client = AimeClient::new(
+        &server.url,
+        Box::new(store.clone()),
+        Box::new(move |auth| sink.lock().unwrap().push(auth)),
+    );
+    client.log_in(password_login(), "laptop").await.unwrap();
+
+    let mut backend = server.backend.lock().unwrap();
+    backend.devices.clear();
+    backend.sessions.clear();
+    drop(backend);
+
+    assert_eq!(client.account().await.unwrap_err(), AimeError::LoggedOut);
+    assert_eq!(client.auth(), Ok(LOGGED_OUT));
+    assert_eq!(*store.device.lock().unwrap(), None);
+    let removed = AimeAuth::LoggedOut {
+        device_removed: true,
+    };
+    assert_eq!(events.lock().unwrap().last(), Some(&removed));
+}
+
+#[tokio::test]
+async fn only_the_backend_refusing_the_key_forgets_it() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    client(&server.url, &store)
+        .log_in(password_login(), "laptop")
+        .await
+        .unwrap();
+
+    let restarted = client(&server.url, &store);
+    server.backend.lock().unwrap().refuse_verify = Some("");
+    let result = restarted.account().await;
+    assert_eq!(result.unwrap_err(), AimeError::Server { status: 401 });
+    assert_eq!(restarted.auth(), Ok(logged_in()));
+
+    server.backend.lock().unwrap().refuse_verify = Some("unauthorized");
+    let result = restarted.account().await;
+    assert_eq!(result.unwrap_err(), AimeError::LoggedOut);
+    assert_eq!(*store.device.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_404_that_is_not_about_the_device_keeps_the_login() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    client(&server.url, &store)
+        .log_in(password_login(), "laptop")
+        .await
+        .unwrap();
+
+    let restarted = client(&server.url, &store);
+    server.backend.lock().unwrap().fail_next = Some((StatusCode::NOT_FOUND, None));
+    let result = restarted.account().await;
+    assert_eq!(result.unwrap_err(), AimeError::Server { status: 404 });
+    assert!(restarted.account().await.is_ok());
+}
+
+#[tokio::test]
+async fn an_unreachable_server_keeps_the_login_until_the_user_logs_out() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    client(&server.url, &store)
+        .log_in(password_login(), "laptop")
+        .await
+        .unwrap();
+    server.task.abort();
+    let _ = server.task.await;
+
+    let offline = client(&server.url, &store);
+    assert_eq!(offline.account().await.unwrap_err(), AimeError::Unreachable);
+    assert_eq!(offline.auth(), Ok(logged_in()));
+
+    assert!(!offline.log_out().await.unwrap().device_removed);
+    assert_eq!(offline.auth(), Ok(LOGGED_OUT));
+    assert_eq!(*store.device.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn overload_is_reported_with_the_time_to_wait() {
+    let server = Server::start().await;
+    let client = client(&server.url, &MemoryStore::default());
+
+    let mut login_with = async |code, retry_after| {
+        server.backend.lock().unwrap().fail_next = Some((code, retry_after));
+        client.log_in(password_login(), "laptop").await.unwrap_err()
+    };
+    let limited = login_with(StatusCode::TOO_MANY_REQUESTS, Some("7")).await;
+    let retry_after_secs = 7;
+    assert_eq!(limited, AimeError::RateLimited { retry_after_secs });
+    let busy = login_with(StatusCode::SERVICE_UNAVAILABLE, Some("5")).await;
+    let retry_after_secs = 5;
+    assert_eq!(busy, AimeError::Busy { retry_after_secs });
+    // a proxy without a backend
+    let down = login_with(StatusCode::SERVICE_UNAVAILABLE, None).await;
+    assert_eq!(down, AimeError::Server { status: 503 });
+    // following it would send the password somewhere else
+    let redirect = login_with(StatusCode::TEMPORARY_REDIRECT, None).await;
+    assert_eq!(redirect, AimeError::Server { status: 307 });
+}
+
+#[tokio::test]
+async fn a_token_enrolls_a_second_device_once() {
+    let server = Server::start().await;
+    let laptop = client(&server.url, &MemoryStore::default());
+    laptop.log_in(password_login(), "laptop").await.unwrap();
+    let token = laptop
+        .create_enrollment_token(PASSWORD)
+        .await
+        .unwrap()
+        .enrollment_token;
+
+    let method = || LoginMethod::EnrollmentToken {
+        token: format!(" {token}\n"),
+    };
+    let desktop = client(&server.url, &MemoryStore::default());
+    assert_eq!(desktop.log_in(method(), "desktop").await, Ok(logged_in()));
+    assert_eq!(laptop.devices().await.unwrap().len(), 2);
+
+    let third = client(&server.url, &MemoryStore::default());
+    let result = third.log_in(method(), "third").await;
+    assert_eq!(result, Err(AimeError::InvalidEnrollmentToken));
+    let again = desktop.log_in(password_login(), "desktop").await;
+    assert_eq!(again, Err(AimeError::AlreadyLoggedIn));
+}
+
+#[tokio::test]
+async fn logout_everywhere_also_ends_devices_that_could_renew() {
+    let server = Server::start().await;
+    let laptop = client(&server.url, &MemoryStore::default());
+    let desktop = client(&server.url, &MemoryStore::default());
+    laptop.log_in(password_login(), "laptop").await.unwrap();
+    desktop.log_in(password_login(), "desktop").await.unwrap();
+
+    assert!(laptop.log_out_everywhere().await.unwrap().device_removed);
+    assert!(server.device_names().is_empty());
+    assert_eq!(laptop.auth(), Ok(LOGGED_OUT));
+    assert_eq!(desktop.account().await.unwrap_err(), AimeError::LoggedOut);
+}
+
+#[tokio::test]
+async fn devices_are_renamed_and_removed() {
+    let server = Server::start().await;
+    let laptop = client(&server.url, &MemoryStore::default());
+    let desktop = client(&server.url, &MemoryStore::default());
+    laptop.log_in(password_login(), "laptop").await.unwrap();
+    desktop.log_in(password_login(), "desktop").await.unwrap();
+
+    let devices = laptop.devices().await.unwrap();
+    let own = devices.iter().find(|it| it.current).unwrap();
+    let other = devices.iter().find(|it| !it.current).unwrap();
+    laptop.rename_device(own.id, "renamed").await.unwrap();
+    laptop.remove_device(other.id).await.unwrap();
+    assert_eq!(server.device_names(), ["renamed"]);
+    let again = laptop.remove_device(other.id).await;
+    assert_eq!(again, Err(AimeError::UnknownDevice));
+
+    laptop.remove_device(own.id).await.unwrap();
+    assert_eq!(laptop.auth(), Ok(LOGGED_OUT));
+}
+
+#[tokio::test]
+async fn deleting_the_account_needs_the_password() {
+    let server = Server::start().await;
+    let client = client(&server.url, &MemoryStore::default());
+    client.log_in(password_login(), "laptop").await.unwrap();
+
+    let wrong = client.delete_account("wrong password!!").await;
+    assert_eq!(wrong, Err(AimeError::WrongPassword));
+    assert_eq!(client.auth(), Ok(logged_in()));
+    assert_eq!(client.delete_account(PASSWORD).await, Ok(()));
+    assert_eq!(client.auth(), Ok(LOGGED_OUT));
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_saved_leaves_no_device_behind() {
+    let server = Server::start().await;
+    let store = MemoryStore {
+        broken: true,
+        ..MemoryStore::default()
+    };
+    let client = client(&server.url, &store);
+    let result = client.log_in(password_login(), "laptop").await;
+    assert_eq!(result, Err(AimeError::Keyring));
+    assert!(server.device_names().is_empty());
+    assert_eq!(client.auth(), Ok(LOGGED_OUT));
+}
+
+/// The whole flow against a real backend with BILLING_ENFORCE=false:
+/// `AIME_E2E_URL=http://localhost:8080 cargo test --lib aime -- --ignored`
+#[tokio::test]
+#[ignore = "needs a running backend"]
+async fn end_to_end_with_a_real_backend() {
+    let url = std::env::var("AIME_E2E_URL").expect("AIME_E2E_URL");
+    let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let email = format!("e2e-{unique}@example.com");
+    let login = |password: &str| LoginMethod::Password {
+        email: email.clone(),
+        password: password.to_owned(),
+    };
+    let logged_in = AimeAuth::LoggedIn {
+        email: Some(email.clone()),
+    };
+
+    let store = MemoryStore::default();
+    let laptop = client(&url, &store);
+    laptop.sign_up(&email, PASSWORD).await.unwrap();
+    let again = laptop.sign_up(&email, PASSWORD).await;
+    assert_eq!(again, Err(AimeError::EmailTaken));
+    let wrong = laptop.log_in(login("wrong password!!"), "laptop").await;
+    assert_eq!(wrong, Err(AimeError::WrongPassword));
+    let result = laptop.log_in(login(PASSWORD), "laptop").await;
+    assert_eq!(result.as_ref(), Ok(&logged_in));
+
+    // a restart opens a new session with the stored key
+    let laptop = client(&url, &store);
+    assert_eq!(laptop.account().await.unwrap().email, email);
+    assert_eq!(laptop.usage(30).await.unwrap().total.calls, 0);
+
+    let token = laptop
+        .create_enrollment_token(PASSWORD)
+        .await
+        .unwrap()
+        .enrollment_token;
+    let desktop = client(&url, &MemoryStore::default());
+    let method = LoginMethod::EnrollmentToken { token };
+    assert_eq!(desktop.log_in(method, "desktop").await, Ok(logged_in));
+
+    // the server ends the session of the desktop here, which renews it
+    let new_password = "even more correct horse";
+    laptop
+        .change_password(PASSWORD, new_password)
+        .await
+        .unwrap();
+    let devices = desktop.devices().await.unwrap();
+    assert_eq!(devices.len(), 2);
+    let own = devices.iter().find(|it| it.current).unwrap();
+    assert_eq!(own.name, "desktop");
+    laptop.rename_device(own.id, "renamed").await.unwrap();
+    laptop.remove_device(own.id).await.unwrap();
+    assert_eq!(desktop.account().await.unwrap_err(), AimeError::LoggedOut);
+
+    assert!(laptop.log_out_everywhere().await.unwrap().device_removed);
+    laptop.log_in(login(new_password), "laptop").await.unwrap();
+    assert_eq!(laptop.devices().await.unwrap().len(), 1);
+    laptop.delete_account(new_password).await.unwrap();
+    let gone = laptop.log_in(login(new_password), "laptop").await;
+    assert_eq!(gone, Err(AimeError::WrongPassword));
+}

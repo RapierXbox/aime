@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.6.2", features = [] }
+dotenvy = "0.15.7"
 
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "link-arg=-fuse-ld=lld"]
@@ -48,7 +49,12 @@ chrono = "0.4"
 mail-builder = "1.0.0"
 mailparse = "0.18.0"
 email_address = "0.2.9"
+gethostname = "1.1.0"
+ml-dsa = { version = "0.1.3", features = ["zeroize"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 
 [dev-dependencies]
 # for #[tokio::test] on the async repo queries
 tokio = { version = "1.52.3", features = ["macros", "rt"] }
+# fake aime server
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
