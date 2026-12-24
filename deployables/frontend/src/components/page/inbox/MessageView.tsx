@@ -15,18 +15,38 @@ import { Forward, Reply, ReplyAll, X } from "lucide-react";
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   // never trust a data-href that the mail brought along
   node.removeAttribute("data-href");
+  // a title inside a link would hide the real target in the tooltip
+  if (node.parentElement?.closest("[data-href]")) node.removeAttribute("title");
   // lower case: svg <a> reports "a", and <area> is a link too
-  if (!["a", "area"].includes(node.nodeName.toLowerCase())) return;
+  const tag = node.nodeName.toLowerCase();
+  const isLink = tag === "a" || tag === "area";
   const href =
     node.getAttribute("href") ?? node.getAttribute("xlink:href") ?? "";
+  // WebKit follows href on MathML elements too, so only svg images and
+  // references within the document keep theirs
+  if (!isLink && (["image", "feimage"].includes(tag) || href.startsWith("#")))
+    return;
   node.removeAttribute("href");
   node.removeAttribute("xlink:href");
+  if (!isLink) return;
   node.removeAttribute("target");
-  if (!/^\s*(https?|mailto):/i.test(href)) return;
-  node.setAttribute("data-href", href.trim());
-  node.setAttribute("title", href.trim());
+  const url = linkTarget(href);
+  if (url === null) return;
+  node.setAttribute("data-href", url);
+  node.setAttribute("title", url);
   node.setAttribute("tabindex", "0");
 });
+
+// normalized, so lookalike host names show as punycode and invisible or right to
+// left characters are escaped instead of reordering what the user reads
+function linkTarget(href: string) {
+  if (!/^\s*(https?|mailto):/i.test(href)) return null;
+  try {
+    return new URL(href.trim()).href;
+  } catch {
+    return null;
+  }
+}
 
 // A sandbox does not stop a document from fetching images, fonts or CSS, so the
 // frame gets its own policy. Without it, opening a mail tells the sender
@@ -36,7 +56,7 @@ const contentPolicy = (remoteImages: boolean) =>
 
 // only decides whether to offer "Load images", the policy above does the blocking
 const hasRemoteImages = (html: string) =>
-  /(?:\s(?:src|srcset|background)\s*=\s*["']?|url\(\s*["']?)\s*(?:https?:)?\/\//i.test(
+  /(?:\s(?:src|srcset|background|poster)\s*=\s*["']?|<(?:fe)?image\s[^>]*href\s*=\s*["']?|url\(\s*(?:["']|&quot;)?)\s*(?:https?:)?\/\//i.test(
     html,
   );
 
@@ -133,7 +153,7 @@ export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean }> = React.m
         // fit: flow-root keeps child margins/floats inside body so offsetHeight is the full
         // content height; vertical overflow hidden so only wide content scrolls (sideways) here.
         // the policy has to come first, it does not cover what was parsed before it
-        srcDoc={`<meta http-equiv="Content-Security-Policy" content="${contentPolicy(images)}"><style>:root{color-scheme:${scheme}${scheme === "light" ? ";background:#fff" : ""}}body{${DEFAULT_BODY_STYLE}}[data-href]{cursor:pointer;text-decoration:underline}::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}::-webkit-scrollbar-thumb{background-color:rgba(128,128,128,.45);background-clip:content-box;border:2px solid transparent;border-radius:4px}${fit ? "html{overflow-x:auto;overflow-y:hidden}body{display:flow-root}" : ""}</style>${clean}`}
+        srcDoc={`<meta http-equiv="Content-Security-Policy" content="${contentPolicy(images)}"><meta name="referrer" content="no-referrer"><style>:root{color-scheme:${scheme}${scheme === "light" ? ";background:#fff" : ""}}body{${DEFAULT_BODY_STYLE}}[data-href]{cursor:pointer;text-decoration:underline}::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}::-webkit-scrollbar-thumb{background-color:rgba(128,128,128,.45);background-clip:content-box;border:2px solid transparent;border-radius:4px}${fit ? "html{overflow-x:auto;overflow-y:hidden}body{display:flow-root}" : ""}</style>${clean}`}
         onLoad={(e) => {
           const frame = e.currentTarget;
           const doc = frame.contentDocument;
@@ -154,7 +174,7 @@ function LinkBar({ url, onClose }: { url: string; onClose: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   return (
     <div role="status" className="shrink-0 flex items-center gap-2 mb-2 px-2 py-1 border border-border text-xs">
-      <span className="min-w-0 break-all select-all">{url}</span>
+      <span className="min-w-0 max-h-24 overflow-y-auto break-all select-all">{url}</span>
       <Button
         variant="outline"
         size="xs"
