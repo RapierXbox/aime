@@ -197,8 +197,8 @@ tasks:
     deps: [lint:frontend:rs, lint:frontend:ts]
 
   lint:frontend:rs:
-    dir: deployables/frontend/src-tauri
-    cmds: [cargo check] # todo: move to cargo clippy
+    dir: deployables/frontend
+    cmds: [sh scripts/cargo-sqlx.sh check] # todo: move to cargo clippy
 
   lint:frontend:ts:
     dir: deployables/frontend

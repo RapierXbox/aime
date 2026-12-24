@@ -21,6 +21,11 @@ jobs:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # compiled into the app, the real one is not in git
+      - name: Use the fake google client secret
+        run: cp fixtures/google_client_secret.json google_client_secret.json
+        working-directory: deployables/frontend/src-tauri
+
       - run: task lint:frontend:rs
       - run: task fmt:check:rs
         if: ${{ !cancelled() }}
