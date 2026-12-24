@@ -104,7 +104,7 @@ func openONNX(cfg Config) (Encoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer opts.Destroy()
+	defer func() { _ = opts.Destroy() }()
 	_ = opts.SetIntraOpNumThreads(runtime.GOMAXPROCS(0)) // knows the cpu limit of the container, NumCPU does not
 	_ = opts.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableAll)
 
@@ -128,14 +128,14 @@ func openONNX(cfg Config) (Encoder, error) {
 	// warm up: the first run pays for lazy allocation and catches a broken export at startup, not on a user
 	res, err := e.Embed(context.Background(), []string{"warm up"})
 	if err != nil {
-		e.Close()
+		_ = e.Close()
 		return nil, fmt.Errorf("onnx backend: warm up: %w", err)
 	}
 	if e.info.EmbedDim == 0 {
 		e.info.EmbedDim = len(res.Vectors[0])
 	}
 	if _, err := e.Rerank(context.Background(), "warm up", []string{"warm up"}); err != nil {
-		e.Close()
+		_ = e.Close()
 		return nil, fmt.Errorf("onnx backend: warm up: %w", err)
 	}
 	return e, nil

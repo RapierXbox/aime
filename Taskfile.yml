@@ -173,9 +173,9 @@ tasks:
     cmds: [go build -o bin/aime-server ./cmd/server]
 
   test:
-    desc: "run backend tests (there will be none lol)"
+    desc: "run backend tests (the ones with postgres only if TEST_DATABASE_URL is set, see .env.example)"
     dir: deployables/backend
-    cmds: [go test ./...]
+    cmds: ["go test {{.CLI_ARGS}} ./..."]
 
   test:frontend:
     desc: run frontend tests (vitest + Rust unit tests)
