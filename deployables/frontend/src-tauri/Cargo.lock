@@ -42,6 +42,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "dom_query",
  "dotenvy",
  "ecow",
  "email_address",

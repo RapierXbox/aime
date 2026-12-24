@@ -1,0 +1,135 @@
+name: Deploy check
+
+# runs the real ansible role against the runner itself. no secrets, no real server
+on:
+  pull_request:
+    paths:
+      - ansible/**
+      - deploy/**
+      - deployables/*/Dockerfile
+      - deployables/*/.dockerignore
+      - .github/scripts/**
+      - .github/workflows/deploy*.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-check-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  static:
+    name: Scripts, workflows, playbook
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck
+
+      - name: Actionlint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+
+      - name: Install Ansible
+        run: |
+          pip install --quiet -r ansible/requirements.txt ansible-lint==26.11.1
+          .github/scripts/fake-vault.sh
+
+      - name: Syntax check
+        run: ansible-playbook playbook.yml --syntax-check
+        working-directory: ansible
+
+      - name: Ansible lint
+        run: ansible-lint --offline playbook.yml
+        working-directory: ansible
+
+  server:
+    name: Fresh server (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # the int server is an arm board
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      WG_IP: 172.16.67.3
+      # same as in fake-vault.sh
+      GRAFANA_USER: aime
+      GRAFANA_PASSWORD: gr@f$ana'1
+      ANSIBLE_FORCE_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install Ansible
+        run: |
+          pip install --quiet -r ansible/requirements.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      # the role clones this checkout instead of github. the tunnel gets a hub that does not
+      # exist, so the interface and its ip are there but nothing leaves the runner
+      - name: Make this runner the int server
+        run: |
+          git checkout -q -B ci
+          .github/scripts/fake-vault.sh
+          cat > ansible/ci.yml << EOF
+          ansible_connection: local
+          ansible_python_interpreter: /usr/bin/python3
+          aime_host:
+            repo:
+              url: file://$GITHUB_WORKSPACE
+              version: ci
+            wg:
+              manage: true
+              address: $WG_IP
+              hub:
+                endpoint: 127.0.0.1:51999
+          EOF
+
+      - name: First run
+        run: ansible-playbook playbook.yml --limit int -e @ci.yml
+        working-directory: ansible
+
+      - name: Check the stack
+        run: .github/scripts/check-stack.sh "$WG_IP"
+
+      - name: Second run changes nothing
+        run: |
+          ANSIBLE_FORCE_COLOR=0 ansible-playbook playbook.yml --limit int -e @ci.yml | tee /tmp/second.log
+          grep -E '^aime-int .* changed=0 .* failed=0' /tmp/second.log
+        working-directory: ansible
+
+      - name: A changed config reaches the running containers
+        run: |
+          ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e '{"aime_group": {"env": "int", "backup": {"max_mb": 4000}}}'
+          docker exec aime-caddy-1 grep 'max_size 4000MiB' /etc/caddy/Caddyfile
+          ../.github/scripts/check-stack.sh "$WG_IP"
+        working-directory: ansible
+
+      - name: Docker comes up before the tunnel, like after a reboot
+        run: |
+          sudo systemctl stop wg-quick@wg0
+          sudo systemctl restart docker
+          sudo systemctl start wg-quick@wg0
+          .github/scripts/check-stack.sh "$WG_IP"
+
+      - name: Show the stack
+        if: failure()
+        run: |
+          docker ps -a
+          docker ps -aq | xargs -r -n 1 docker logs --tail 50

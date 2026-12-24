@@ -4,7 +4,7 @@ use crate::error::SqlxError;
 use ecow::EcoString;
 use email::gmail;
 use log::{debug, error, warn};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
@@ -21,6 +21,7 @@ use specta_typescript::Typescript;
 mod aime;
 mod email;
 pub mod error;
+mod search;
 mod secret_store;
 
 pub use error::AppError;
@@ -49,7 +50,7 @@ pub trait ProgressReporter {
 
 /// Tells the frontend which cached queries are stale.
 /// Message-level events cover all messages of an account, not single messages.
-#[derive(specta::Type, Debug, Clone, PartialEq, Serialize, tauri_specta::Event)]
+#[derive(specta::Type, Debug, Clone, PartialEq, Serialize, Deserialize, tauri_specta::Event)]
 pub enum InvalidateEvent {
     GetMessage { account_id: String },
     ListMessages { account_id: String },
@@ -99,9 +100,17 @@ fn command_builder() -> Builder<tauri::Wry> {
             aime::aime_remove_device,
             aime::aime_create_enrollment_token,
             aime::aime_change_password,
-            aime::aime_delete_account
+            aime::aime_delete_account,
+            search::search_index,
+            search::search_set_enabled,
+            search::search_resume,
+            search::search_mail
         ])
-        .events(collect_events![InvalidateEvent, aime::AimeAuth])
+        .events(collect_events![
+            InvalidateEvent,
+            aime::AimeAuth,
+            search::SearchIndex
+        ])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -188,6 +197,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(pool);
 
     aime::setup(app);
+    search::setup(app);
 
     Ok(())
 }
