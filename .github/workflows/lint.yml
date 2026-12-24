@@ -10,6 +10,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: deployables/frontend/src-tauri
+
       - name: Install system dependencies (Tauri)
         run: |
           sudo apt-get update
@@ -21,8 +26,15 @@ jobs:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # compiled into the app, the real one is not in git
+      - name: Use the fake google client secret
+        run: cp fixtures/google_client_secret.json google_client_secret.json
+        working-directory: deployables/frontend/src-tauri
+
       - run: task lint:frontend:rs
       - run: task fmt:check:rs
+        if: ${{ !cancelled() }}
+      - run: task test:frontend:rs
         if: ${{ !cancelled() }}
 
   ts:
@@ -53,6 +65,8 @@ jobs:
 
       # ponytail: no fmt:check:ts step, no TS formatter is configured yet
       - run: task lint:frontend:ts
+      - run: task test:frontend:ts
+        if: ${{ !cancelled() }}
 
   go:
     name: "Lint Go"
@@ -77,4 +91,6 @@ jobs:
 
       - run: task lint:backend
       - run: task fmt:check:backend
+        if: ${{ !cancelled() }}
+      - run: task test
         if: ${{ !cancelled() }}

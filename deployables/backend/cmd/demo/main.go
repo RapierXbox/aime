@@ -128,8 +128,11 @@ func call(method, path string, body any, want int) map[string]any {
 	if err != nil {
 		log.Fatalf("%s %s: %v", method, path, err)
 	}
-	defer res.Body.Close()
-	raw, _ := io.ReadAll(res.Body)
+	defer func() { _ = res.Body.Close() }()
+	raw, err := io.ReadAll(res.Body)
+	if err != nil {
+		log.Fatalf("%s %s: reading the response: %v", method, path, err)
+	}
 	if res.StatusCode != want {
 		log.Fatalf("%s %s: %d %s", method, path, res.StatusCode, strings.TrimSpace(string(raw)))
 	}

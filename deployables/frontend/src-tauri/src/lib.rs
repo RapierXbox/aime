@@ -223,7 +223,12 @@ mod tests {
 
     #[test]
     fn export_bindings() {
-        super::command_builder().export(specta_typescript::Typescript::default(), concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts")).unwrap();
+        super::command_builder()
+            .export(
+                specta_typescript::Typescript::default(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts"),
+            )
+            .unwrap();
     }
 
     #[test]
