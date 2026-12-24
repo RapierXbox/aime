@@ -43,7 +43,11 @@ impl MailText {
         let parts = [subject, sender, body];
         let parts: Vec<_> = parts.iter().filter(|it| !it.is_empty()).collect();
         Some(first_chars(
-            &parts.iter().map(|it| it.as_str()).collect::<Vec<_>>().join("\n"),
+            &parts
+                .iter()
+                .map(|it| it.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
             MAX_CHARS,
         ))
     }
@@ -55,7 +59,9 @@ pub fn first_chars(text: &str, max: usize) -> String {
 
 fn is_forward(subject: &str) -> bool {
     let subject = subject.trim_start().to_lowercase();
-    ["fwd:", "fw:", "wg:"].iter().any(|it| subject.starts_with(it))
+    ["fwd:", "fw:", "wg:"]
+        .iter()
+        .any(|it| subject.starts_with(it))
 }
 
 /// `"Name" <a@b>` | `Name <a@b>` | `a@b`
@@ -82,8 +88,11 @@ fn own_text(text: &str, forward: bool) -> String {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('>'))
         .collect();
-    let end = (0..lines.len()).find(|&i| lines[i] == "--" || !forward && starts_history(&lines[i..]));
-    lines.truncate(end.unwrap_or(lines.len()));
+    // what is forwarded comes after the signature and looks like history
+    if !forward {
+        let end = (0..lines.len()).find(|&i| lines[i] == "--" || starts_history(&lines[i..]));
+        lines.truncate(end.unwrap_or(lines.len()));
+    }
 
     let lines: Vec<String> = lines.into_iter().map(clean_line).collect();
     lines.join(" ").trim().to_owned()
@@ -92,23 +101,27 @@ fn own_text(text: &str, forward: bool) -> String {
 /// The line that mail programs put above the mail that is answered, in english and german
 fn starts_history(lines: &[&str]) -> bool {
     let line = lines[0].to_lowercase();
-    if line.starts_with("--") && (line.contains("original message") || line.contains("ursprüngliche nachricht")) {
+    if line.starts_with("--")
+        && (line.contains("original message") || line.contains("ursprüngliche nachricht"))
+    {
         return true;
     }
     // From: / Sent: / To: of outlook
     if line.starts_with("from:") || line.starts_with("von:") {
         return lines.iter().skip(1).take(3).any(|it| {
             let it = it.to_lowercase();
-            ["sent:", "gesendet:", "date:", "datum:"].iter().any(|key| it.starts_with(key))
+            ["sent:", "gesendet:", "date:", "datum:"]
+                .iter()
+                .any(|key| it.starts_with(key))
         });
     }
     // "On 1 Jan 2026, Name <a@b> wrote:", wrapped to a few lines when it is long
     if line.starts_with("on ") || line.starts_with("am ") {
         let start = lines[..lines.len().min(3)].join(" ").to_lowercase();
         return [" wrote:", " schrieb"].iter().any(|verb| {
-            start
-                .find(verb)
-                .is_some_and(|at| start[at..].contains(':') && start[..at].contains(|c: char| c.is_ascii_digit()))
+            start.find(verb).is_some_and(|at| {
+                start[at..].contains(':') && start[..at].contains(|c: char| c.is_ascii_digit())
+            })
         });
     }
     false
@@ -211,10 +224,13 @@ mod tests {
 
     #[test]
     fn a_forward_keeps_the_forwarded_mail() {
-        let body = "fyi\n---------- Forwarded message ---------\nFrom: Bob <bob@example.com>\nDate: Mon, 5 Jan 2026\n\nthe flight is at nine";
+        let body = "fyi\n-- \nJane\n---------- Forwarded message ---------\nFrom: Bob <bob@example.com>\nDate: Mon, 5 Jan 2026\n\nthe flight is at nine";
         assert!(plain("Fwd: flight", body).ends_with("the flight is at nine"));
         let body = "<p>fyi</p><blockquote type=cite>the flight is at nine</blockquote>";
-        assert_eq!(html("WG: flight", body), "WG: flight\nfyi the flight is at nine");
+        assert_eq!(
+            html("WG: flight", body),
+            "WG: flight\nfyi the flight is at nine"
+        );
     }
 
     #[test]
@@ -224,7 +240,10 @@ mod tests {
             <p>Thank you &amp; <b>bye</b></p><a href="https://example.com/track?id=1">Open</a>
             <div class="gmail_quote"><div class="gmail_attr">On Mon, 5 Jan 2026 at 10:00, Bob &lt;<a href="mailto:bob@example.com">bob@example.com</a>&gt; wrote:<br></div>
             <blockquote class="gmail_quote">old text</blockquote></div></body></html>"#;
-        assert_eq!(html("Re: order", body), "Re: order\nTotal 12 € Thank you & bye Open");
+        assert_eq!(
+            html("Re: order", body),
+            "Re: order\nTotal 12 € Thank you & bye Open"
+        );
     }
 
     #[test]
@@ -232,7 +251,9 @@ mod tests {
         let mail = |plain: String| MailText {
             subject: Some("s".into()),
             plain: Some(plain),
-            html: Some("<p>The meeting moves to Thursday, please bring the signed contract</p>".into()),
+            html: Some(
+                "<p>The meeting moves to Thursday, please bring the signed contract</p>".into(),
+            ),
             ..Default::default()
         };
         let text = mail("Please view in a browser".into()).document().unwrap();
@@ -244,7 +265,9 @@ mod tests {
     #[test]
     fn links_and_encoded_data_are_dropped() {
         let token = "A1".repeat(40);
-        let body = format!("Reset it here: https://example.com/reset?token=secret <http://x.y/z> {token} soon");
+        let body = format!(
+            "Reset it here: https://example.com/reset?token=secret <http://x.y/z> {token} soon"
+        );
         assert_eq!(plain("s", &body), "s\nReset it here: soon");
         // languages without spaces have long words
         let chinese = "会议".repeat(50);

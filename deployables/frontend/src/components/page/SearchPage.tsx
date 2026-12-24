@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Message } from "@/bindings";
 import SearchIndexStatus from "@/components/SearchIndexStatus";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/lib/AuthStore";
 import { displayName, formatDateHeader } from "@/lib/mailFormat";
 import { useNavigationStore } from "@/lib/NavigationStore";
+import { qk } from "@/lib/queryKeys";
 import { searchQuery, useSearchIndex } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import QueryError from "./settings/QueryError";
@@ -86,15 +87,15 @@ export default function SearchPage({ query }: { query: string }) {
   const openSettings = useNavigationStore((state) => state.openSettings);
   const loggedIn = useAuthStore((state) => state.status === "loggedIn");
   const index = useSearchIndex();
-  const { refetch } = useQuery({ ...searchQuery(query), enabled: false });
+  const queryClient = useQueryClient();
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     const next = text.trim();
     if (next === "") return;
-    // new mail can be indexed since the last time
-    if (next === query) void refetch();
-    else openSearch(next);
+    // mail came and went since the last time, so no cached results
+    void queryClient.resetQueries({ queryKey: qk.aimeSearch(next) });
+    openSearch(next);
   };
 
   if (!loggedIn || !index.data?.enabled)

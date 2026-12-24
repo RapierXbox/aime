@@ -8,7 +8,7 @@ use futures::FutureExt;
 use log::{info, warn};
 use tauri::async_runtime;
 
-use super::{store::MailId, IndexState, MailSearch};
+use super::{store::MailId, MailSearch, SearchIndexState};
 use crate::aime::AimeError;
 
 /// first pause when the server cannot be reached or fails, doubled each time up to the last
@@ -30,7 +30,7 @@ impl MailSearch {
                     // mail that came during the run is no reason to try again at once
                     let _ = self.wake.notified().now_or_never();
                     self.update(|it| {
-                        it.state = IndexState::Stopped {
+                        it.state = SearchIndexState::Stopped {
                             error,
                             retry_in_secs,
                         }
@@ -59,9 +59,9 @@ impl MailSearch {
                 it.indexed = indexed as u32;
                 it.total = indexed as u32 + pending.len() as u32;
                 it.state = if work_left {
-                    IndexState::Running
+                    SearchIndexState::Running
                 } else {
-                    IndexState::Idle
+                    SearchIndexState::Idle
                 };
             });
             if !work_left {
@@ -70,7 +70,7 @@ impl MailSearch {
 
             if !self.index(&pending, failures).await? {
                 // only mails are left that the server cannot handle, the next run tries them again
-                self.update(|it| it.state = IndexState::Idle);
+                self.update(|it| it.state = SearchIndexState::Idle);
                 return Ok(());
             }
         }
@@ -138,7 +138,10 @@ impl MailSearch {
             }
         }
         if !texts.is_empty() {
-            let embeddings = self.embedder.embed(&texts).await?;
+            let embeddings = {
+                let _turn = self.turn.lock().await;
+                self.embedder.embed(&texts).await?
+            };
             self.store.save(&ids, &embeddings).await?;
         }
         self.store.save_without_text(&without_text).await?;

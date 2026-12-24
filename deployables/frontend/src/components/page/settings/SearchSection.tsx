@@ -27,7 +27,7 @@ const MailSearch: React.FC = () => {
     <>
       <p className="text-sm text-muted-foreground">
         Finds mail by what it is about. For this, aime sends the sender, the
-        subject and the first 2,000 characters of every mail except spam, trash
+        subject and the first 2000 characters of every mail except spam, trash
         and drafts to the aime server, sends your search and the 30 closest
         mails again each time you search, and uses your credits for both.
       </p>

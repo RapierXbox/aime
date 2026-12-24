@@ -61,7 +61,8 @@ struct AimeServer(AppHandle);
 #[async_trait]
 impl Embedder for AimeServer {
     fn max_batch(&self) -> usize {
-        64 // MaxTexts of the server
+        // up to 64 are allowed, but a search has to wait until the server is done with a batch
+        16
     }
 
     async fn embed(&self, texts: &[String]) -> Result<Embeddings, AimeError> {
@@ -84,12 +85,12 @@ pub struct SearchIndex {
     indexed: u32,
     /// all mails, except spam, trash and drafts
     total: u32,
-    state: IndexState,
+    state: SearchIndexState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "kind")]
-pub enum IndexState {
+pub enum SearchIndexState {
     /// nothing to do, or turned off
     Idle,
     Running,
@@ -115,6 +116,8 @@ pub struct MailSearch {
     status: Mutex<SearchIndex>,
     /// ends the sleep of the indexer
     wake: Notify,
+    /// held while the server works, so a search only waits for one batch and not for the whole index
+    turn: tokio::sync::Mutex<()>,
 }
 
 impl MailSearch {
@@ -133,9 +136,10 @@ impl MailSearch {
                 enabled: false,
                 indexed: 0,
                 total: 0,
-                state: IndexState::Idle,
+                state: SearchIndexState::Idle,
             }),
             wake: Notify::new(),
+            turn: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -169,7 +173,7 @@ impl MailSearch {
 
     fn mail_changed(&self) {
         // new mail is no reason to ask the server again before the pause is over
-        if !matches!(self.status().state, IndexState::Stopped { .. }) {
+        if !matches!(self.status().state, SearchIndexState::Stopped { .. }) {
             self.wake.notify_one();
         }
     }
@@ -183,6 +187,7 @@ impl MailSearch {
             return Ok(Vec::new());
         }
 
+        let _turn = self.turn.lock().await;
         let embedded = self.embedder.embed(std::slice::from_ref(&query)).await?;
         let vector = embedded.vectors.first().ok_or(AimeError::BadResponse)?;
         if self

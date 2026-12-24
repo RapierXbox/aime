@@ -188,7 +188,7 @@ async fn nothing_is_sent_before_the_user_turns_it_on() {
     assert!(it.model.batches.lock().unwrap().is_empty());
 
     it.search.set_enabled(true).await.unwrap();
-    it.until(|it| it.indexed == 1 && it.state == IndexState::Idle)
+    it.until(|it| it.indexed == 1 && it.state == SearchIndexState::Idle)
         .await;
     assert_eq!(*it.model.embedded.lock().unwrap(), ["mail\ninvoice"]);
 
@@ -211,7 +211,7 @@ async fn goes_on_where_the_credits_ran_out() {
     }
     it.search.set_enabled(true).await.unwrap();
     it.start();
-    let stopped = IndexState::Stopped {
+    let stopped = SearchIndexState::Stopped {
         error: AimeError::OutOfCredits,
         retry_in_secs: None,
     };
@@ -224,7 +224,7 @@ async fn goes_on_where_the_credits_ran_out() {
     assert_eq!(it.model.batches.lock().unwrap().len(), 2);
 
     it.search.resume();
-    it.until(|it| it.indexed == 10 && it.state == IndexState::Idle)
+    it.until(|it| it.indexed == 10 && it.state == SearchIndexState::Idle)
         .await;
     assert_eq!(it.model.embedded(), 10, "nothing is paid twice");
 }
@@ -244,7 +244,7 @@ async fn waits_as_long_as_the_server_asks() {
     it.search.set_enabled(true).await.unwrap();
     it.until(|it| {
         it.state
-            == IndexState::Stopped {
+            == SearchIndexState::Stopped {
                 error: limited.clone(),
                 retry_in_secs: Some(1),
             }
@@ -267,7 +267,7 @@ async fn one_bad_mail_does_not_stop_the_others() {
     it.index().await;
     let status = it.search.status();
     assert_eq!((status.indexed, status.total), (8, 9));
-    assert_eq!(status.state, IndexState::Idle);
+    assert_eq!(status.state, SearchIndexState::Idle);
 }
 
 #[tokio::test]
@@ -312,14 +312,16 @@ async fn the_index_follows_the_mail() {
     it.index().await;
     assert_eq!(it.model.embedded(), 2);
 
-    it.sql("DELETE FROM messages WHERE provider_msg_id = 'a'").await;
+    it.sql("DELETE FROM messages WHERE provider_msg_id = 'a'")
+        .await;
     assert_eq!(it.search.store.count().await.unwrap(), 1);
 
     // the same text again changes nothing, another one does
     it.sql("UPDATE message_contents SET body = 'holiday'").await;
     it.index().await;
     assert_eq!(it.model.embedded(), 2);
-    it.sql("UPDATE message_contents SET body = 'football'").await;
+    it.sql("UPDATE message_contents SET body = 'football'")
+        .await;
     it.index().await;
     assert_eq!(it.model.embedded.lock().unwrap()[2..], ["mail\nfootball"]);
     assert_eq!(it.find("football").await, ["b"]);
@@ -337,7 +339,7 @@ async fn a_new_model_replaces_all_vectors() {
     while it.changes.try_recv().is_ok() {}
     it.start();
     it.until(|it| it.indexed == 0).await;
-    it.until(|it| it.indexed == 2 && it.state == IndexState::Idle)
+    it.until(|it| it.indexed == 2 && it.state == SearchIndexState::Idle)
         .await;
     assert_eq!(it.find("invoice").await.len(), 2);
 }
@@ -345,8 +347,10 @@ async fn a_new_model_replaces_all_vectors() {
 #[tokio::test]
 async fn mail_without_text_is_done_without_a_vector() {
     let it = Setup::new(Model::default()).await;
-    it.sql("INSERT INTO messages (account_id, provider_msg_id, internal_date) VALUES (1, 'empty', 1)")
-        .await;
+    it.sql(
+        "INSERT INTO messages (account_id, provider_msg_id, internal_date) VALUES (1, 'empty', 1)",
+    )
+    .await;
     it.index().await;
     assert_eq!(it.search.status().indexed, 1);
     assert_eq!(it.model.embedded(), 0);

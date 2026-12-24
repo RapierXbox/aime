@@ -191,12 +191,6 @@ export type GmailApiError = "HttpError" | ({ UploadSizeLimitExceeded: {
 
 export type GmailError = "AuthUrlParse" | "TokenUrlParse" | "RedirectUrlParse" | "OauthRedirect" | "OauthHttpResp" | "OauthTcpListen" | "MessageNotSkeleton" | "UnsupportedMimeVer" | "UnsupportedMimeType" | "MessagePartNotLeaf" | { MissingField: MissingField };
 
-export type IndexState = 
-/**  nothing to do, or turned off */
-{ kind: "Idle" } | { kind: "Running" } | { kind: "Stopped"; error: AimeError; 
-/**  null if it waits for the user */
-retry_in_secs: number | null };
-
 /**
  *  Tells the frontend which cached queries are stale.
  *  Message-level events cover all messages of an account, not single messages.
@@ -295,8 +289,14 @@ export type SearchIndex = {
 	indexed: number,
 	/**  all mails, except spam, trash and drafts */
 	total: number,
-	state: IndexState,
+	state: SearchIndexState,
 };
+
+export type SearchIndexState = 
+/**  nothing to do, or turned off */
+{ kind: "Idle" } | { kind: "Running" } | { kind: "Stopped"; error: AimeError; 
+/**  null if it waits for the user */
+retry_in_secs: number | null };
 
 export type SendResolution = "ConfirmSent" | "AllowManualRetry";
 

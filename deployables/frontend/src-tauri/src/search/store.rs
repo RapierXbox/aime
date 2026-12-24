@@ -96,7 +96,10 @@ impl Store {
         )
         .fetch_all(&self.0)
         .await?;
-        if label_ids.iter().any(|it| matches!(it.as_str(), "SPAM" | "TRASH" | "DRAFT")) {
+        if label_ids
+            .iter()
+            .any(|it| matches!(it.as_str(), "SPAM" | "TRASH" | "DRAFT"))
+        {
             return Ok(None);
         }
 
@@ -234,7 +237,7 @@ async fn insert(
 /// Cosine similarity, the vectors have length 1
 fn dot(a: &[f32], b: &[u8]) -> f32 {
     a.iter()
-        .zip(b.chunks_exact(4))
-        .map(|(a, b)| a * f32::from_le_bytes(b.try_into().unwrap()))
+        .zip(b.as_chunks().0)
+        .map(|(a, b)| a * f32::from_le_bytes(*b))
         .sum()
 }

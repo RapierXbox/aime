@@ -166,9 +166,16 @@ it("searches when submitted, not while typing, and opens a result", async () => 
     }),
   );
 
-  // the same search again asks the server again
+  // the same search again asks again, also after another one
   await click("Search");
   await vi.waitFor(() => expect(commands.searchMail).toHaveBeenCalledTimes(2));
+  await search("football");
+  await vi.waitFor(() => expect(commands.searchMail).toHaveBeenCalledTimes(3));
+  vi.mocked(commands.searchMail).mockResolvedValue(ok([hit("a", "Lunch")]));
+  await search("unpaid bills");
+  await vi.waitFor(() => expect(screen.queryByText("Roof invoice")).toBeNull());
+  expect(await screen.findByText("Lunch")).toBeTruthy();
+  expect(commands.searchMail).toHaveBeenCalledTimes(4);
 });
 
 it("shows a failed search and tries again", async () => {
