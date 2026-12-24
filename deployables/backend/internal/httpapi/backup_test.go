@@ -116,9 +116,11 @@ func TestServerCapIsCheckedBeforeTheUpload(t *testing.T) {
 	a.mustUpload(d, 0)
 	a.exec("UPDATE backups SET size_bytes = 1 << 30")
 
-	// only the headers are sent: the answer must not wait for the body (go drains up to 256 KiB on its own)
+	// the answer must not wait for the whole body. a part of it is sent because some go versions
+	// read up to 256 KiB before they answer
 	conn := a.rawUpload(d, 1<<20)
 	defer func() { _ = conn.Close() }()
+	go func() { _, _ = conn.Write(make([]byte, 300<<10)) }()
 	if line := readStatus(t, conn, 5*time.Second); !strings.Contains(line, "507") {
 		t.Errorf("got %q, want 507", line)
 	}

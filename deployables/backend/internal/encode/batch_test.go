@@ -33,6 +33,20 @@ func TestBertNormalize(t *testing.T) {
 	}
 }
 
+func TestSpmNormalize(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\r\nb":        "a b",
+		"\n\n a  b":     " a b",
+		"Grüße, Straße": "Grüße, Straße",
+		"u" + string(rune(0x308)) + " " + string(rune(0xFB01)) + "n": "ü fin",
+		"a" + string(rune(0x200B)) + "b\x01c" + string(rune(0xA0)):   "a bc ",
+	} {
+		if got := spmNormalize(in); got != want {
+			t.Errorf("spmNormalize(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestNextChunkKeepsWordsWhole(t *testing.T) {
 	text := strings.Repeat("Grüße aus Köln ", 100) + strings.Repeat("x", 300)
 	var words []string

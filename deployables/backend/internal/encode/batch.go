@@ -60,6 +60,30 @@ func (n bertNormalizer) normalize(text string) string {
 	return b.String()
 }
 
+// spmNormalize does what the precompiled charsmap of sentencepiece models (xlm-r) does: nfkc, no control
+// characters, every kind of space as one plain space. the tokenizer library panics in that step on
+// ordinary text like "a\r\nb"
+func spmNormalize(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	space := false
+	for _, r := range norm.NFKC.String(text) {
+		switch {
+		case unicode.IsSpace(r), r >= 0x200B && r <= 0x200F, r == 0x2581, r == 0xFEFF, r == utf8.RuneError:
+			if !space {
+				b.WriteByte(' ')
+			}
+			space = true
+			continue
+		case unicode.IsControl(r):
+			continue
+		}
+		space = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // the ranges bert uses, kana and hangul are not part of it
 func isCJK(r rune) bool {
 	return r >= 0x4E00 && r <= 0x9FFF || r >= 0x3400 && r <= 0x4DBF || r >= 0xF900 && r <= 0xFAFF ||

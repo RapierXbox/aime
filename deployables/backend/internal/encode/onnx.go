@@ -220,7 +220,12 @@ func (m *onnxModel) loadTokenizer(path string) error {
 		return err
 	}
 	var cfg struct {
-		Normalizer bertNormalizer `json:"normalizer"`
+		Normalizer struct {
+			bertNormalizer
+			Sequence []struct {
+				Type string `json:"type"`
+			} `json:"normalizers"`
+		} `json:"normalizer"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return err
@@ -228,8 +233,17 @@ func (m *onnxModel) loadTokenizer(path string) error {
 	if m.tk, err = pretrained.FromFile(path); err != nil {
 		return err
 	}
-	if cfg.Normalizer.Type == "BertNormalizer" {
+	first := cfg.Normalizer.Type
+	if seq := cfg.Normalizer.Sequence; len(seq) > 0 {
+		first = seq[0].Type
+	}
+	switch first {
+	case "BertNormalizer":
 		m.normalize = cfg.Normalizer.normalize
+	case "Precompiled":
+		m.normalize = spmNormalize
+	}
+	if m.normalize != nil {
 		m.tk.WithNormalizer(nil)
 	}
 	return m.readFrame()
