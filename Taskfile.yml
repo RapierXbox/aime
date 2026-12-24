@@ -179,10 +179,17 @@ tasks:
 
   test:frontend:
     desc: run frontend tests (vitest + Rust unit tests)
-    dir: deployables/frontend
     cmds:
-      - pnpm test
-      - pnpm test:rust
+      - task: test:frontend:ts
+      - task: test:frontend:rs
+
+  test:frontend:ts:
+    dir: deployables/frontend
+    cmds: [pnpm test]
+
+  test:frontend:rs:
+    dir: deployables/frontend
+    cmds: [sh scripts/test-rust.sh]
 
   lint:
     desc: lint backend and frontend
