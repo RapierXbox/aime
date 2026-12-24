@@ -1,10 +1,12 @@
 import AccountSection from "./settings/AccountSection";
 import ApplicationSection from "./settings/ApplicationSection";
+import BackupSection from "./settings/BackupSection";
 import DevicesSection from "./settings/DevicesSection";
 import SearchSection from "./settings/SearchSection";
 import SecuritySection from "./settings/SecuritySection";
 import { Separator } from "../ui/separator";
 import {
+  DatabaseBackup,
   KeyRound,
   LaptopMinimal,
   MonitorSmartphone,
@@ -18,6 +20,7 @@ import { useNavigationStore } from "@/lib/NavigationStore";
 export type SettingsSection =
   | "account"
   | "application"
+  | "backup"
   | "devices"
   | "search"
   | "security";
@@ -81,6 +84,12 @@ const SECTIONS: {
     icon: MonitorSmartphone,
   },
   { name: "Search", id: "search", component: SearchSection, icon: Search },
+  {
+    name: "Backup",
+    id: "backup",
+    component: BackupSection,
+    icon: DatabaseBackup,
+  },
   {
     name: "Security",
     id: "security",

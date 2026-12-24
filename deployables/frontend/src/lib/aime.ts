@@ -58,13 +58,39 @@ export function aimeErrorMessage(
     case "BadResponse":
       return "The aime server sent an unexpected answer. The app may be outdated.";
     case "Keyring":
-      return "Could not access the keyring of this system, where the login is kept.";
+      return "Could not access the keyring of this system, where logins and keys are kept.";
     case "OutOfCredits":
       return "You have no credits left.";
     case "SearchOff":
       return "The search is turned off. Turn it on in the settings.";
     case "Database":
       return "Could not read the mail on this device. See the log for details.";
+    case "Disk":
+      return "Could not read or write a file on this device. Maybe the disk is full.";
+    case "BackupKeyMissing":
+      return "This device has no key for the backups.";
+    case "BackupKeyExists":
+      return "This device already has another key. Turn the backup off first.";
+    case "InvalidBackupKey":
+      return "These are not the 12 words of a key. Check for typos and the order.";
+    case "WrongBackupKey":
+      return "This key does not fit the backups in your account.";
+    case "BackupRunning":
+      return "Another backup or restore is still running.";
+    case "BackupLimit":
+      return "Your account cannot hold more backups. Delete an old one first.";
+    case "BackupConflict":
+      return "Another device made a backup at the same time. Try again.";
+    case "BackupGone":
+      return "This one does not exist anymore.";
+    case "BackupTooBig":
+      return "The backup is larger than the aime server allows.";
+    case "ServerFull":
+      return "The aime server has no space left. Try again later.";
+    case "BackupDamaged":
+      return "This backup is damaged or was changed on the server. It cannot be used.";
+    case "BackupTooNew":
+      return "This backup is from a newer version of the app. Update the app first.";
   }
 }
 
@@ -88,6 +114,11 @@ export const aimeQueries = {
   devices: queryOptions({
     queryKey: qk.aimeDevices,
     queryFn: () => unwrap(commands.aimeListDevices()),
+    ...live,
+  }),
+  backups: queryOptions({
+    queryKey: qk.aimeBackups,
+    queryFn: () => unwrap(commands.backupList()),
     ...live,
   }),
 };
