@@ -42,7 +42,9 @@ const LoginPage: React.FC = () => {
         {SECTIONS.map((section) => (
           <button
             key={section.id}
-            className="text-left text-sm font-heading hover:bg-muted rounded-sm p-1
+            type="button"
+            aria-current={section.id === currentSection ? "page" : undefined}
+            className="text-left text-sm font-heading hover:bg-muted aria-[current=page]:bg-muted rounded-sm p-1
             py-2 text-secondary-foreground flex justify-start items-center gap-1 "
             onClick={() => openSettings(section.id)}
           >
