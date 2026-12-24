@@ -22,6 +22,7 @@ import AimeSession from "./components/AimeSession";
 import { invalidationKeys } from "./lib/invalidation";
 import { flushAllDrafts } from "./lib/DraftStore";
 import InboxPage from "./components/page/InboxPage";
+import SearchPage from "./components/page/SearchPage";
 import { Separator } from "./components/ui/separator";
 import { MessageView } from "./components/page/inbox/MessageView";
 
@@ -89,7 +90,9 @@ function App() {
     appWindow.onThemeChanged(({ payload }) => applyTheme(payload));
   }, []);
 
-  const inbox = useNavigationStore((it) => it.inbox);
+  const search = useNavigationStore((it) => it.search);
+  // the inbox stays selected during a search, but is not shown
+  const inbox = useNavigationStore((it) => it.search === null ? it.inbox : null);
   const settings = useNavigationStore((it) => it.settings);
   const closeSettings = useNavigationStore((it) => it.closeSettings);
   const rightPanel = useNavigationStore((it) => it.rightPanel);
@@ -121,6 +124,7 @@ function App() {
           <div className="flex flex-1 min-h-0">
             {/* persists component state while improving performance, hides the component while settings are open */}
             <Activity mode={settings ? "hidden" : "visible"}>
+              {search !== null && <SearchPage query={search} />}
               {inbox && (
                 // key forces a remount when switching inbox, so no state leaks across them
                 inbox.inboxId === "DRAFT" ? <DraftsPage key={inbox.accountId} accountId={inbox.accountId} /> : <InboxPage

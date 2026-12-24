@@ -49,6 +49,7 @@ impl From<ApiError> for AimeError {
             StatusCode::UNAUTHORIZED if !message.is_empty() => Self::WrongPassword,
             // a 404 from a proxy or a wrong url must not look like a removed device
             StatusCode::NOT_FOUND if message == "unknown device" => Self::UnknownDevice,
+            StatusCode::PAYMENT_REQUIRED => Self::OutOfCredits,
             StatusCode::TOO_MANY_REQUESTS => Self::RateLimited {
                 retry_after_secs: retry_after_secs.unwrap_or(DEFAULT_RETRY_AFTER_SECS),
             },
@@ -74,7 +75,8 @@ impl Api {
             // a redirect would carry passwords to wherever it points
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
+            // the server gives up on a model after 30s and says so
+            .timeout(Duration::from_secs(45))
             .build()
             .expect("Client should build");
 

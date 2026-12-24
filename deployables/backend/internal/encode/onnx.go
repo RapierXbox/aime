@@ -6,9 +6,11 @@ package encode
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -30,6 +32,10 @@ const (
 
 	onnxBatchTokens = 4096 // per model run with padding, 8 full rows
 	onnxChunkBytes  = 512  // text handed to the tokenizer at once
+
+	// part of the embed model name: raise it when the same text turns into other tokens, the vectors do
+	// not fit to the stored ones then and clients embed again. 2: umlauts and accents are not [UNK] anymore
+	onnxTextRev = "-t2"
 )
 
 var onnxModelFiles = []string{"model.onnx", filepath.Join("onnx", "model.onnx")}
@@ -123,7 +129,7 @@ func openONNX(cfg Config) (Encoder, error) {
 	if n := len(embed.outDims); n > 0 && embed.outDims[n-1] > 0 {
 		dim = int(embed.outDims[n-1])
 	}
-	e.info = Info{Backend: "onnx", EmbedModel: embed.name, EmbedDim: dim, RerankModel: rerank.name}
+	e.info = Info{Backend: "onnx", EmbedModel: embed.name + onnxTextRev, EmbedDim: dim, RerankModel: rerank.name}
 
 	// warm up: the first run pays for lazy allocation and catches a broken export at startup, not on a user
 	res, err := e.Embed(context.Background(), []string{"warm up"})
@@ -166,7 +172,11 @@ func openModel(dir string, opts *ort.SessionOptions) (*onnxModel, error) {
 	if len(outputs) == 0 {
 		return nil, errors.New("model has no outputs")
 	}
-	m := &onnxModel{name: modelName(dir), outDims: outputs[0].Dimensions, turn: make(chan struct{}, 1)}
+	name, err := modelName(dir, modelPath)
+	if err != nil {
+		return nil, err
+	}
+	m := &onnxModel{name: name, outDims: outputs[0].Dimensions, turn: make(chan struct{}, 1)}
 	for _, in := range inputs {
 		switch in.Name {
 		case "input_ids", "attention_mask", "token_type_ids":
@@ -193,17 +203,27 @@ func openModel(dir string, opts *ort.SessionOptions) (*onnxModel, error) {
 	return m, nil
 }
 
-// modelName reads optimum's config.json if present, else the directory name
-func modelName(dir string) string {
+// modelName reads optimum's config.json if present, else the directory name and a hash of the
+// graph. clients store the vectors and tell by the name when they come from another model
+func modelName(dir, modelPath string) (string, error) {
 	if raw, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
 		var cfg struct {
 			Name string `json:"_name_or_path"`
 		}
 		if json.Unmarshal(raw, &cfg) == nil && cfg.Name != "" {
-			return cfg.Name
+			return cfg.Name, nil
 		}
 	}
-	return "onnx-" + filepath.Base(dir)
+	f, err := os.Open(modelPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("onnx-%s-%x", filepath.Base(dir), h.Sum(nil)[:4]), nil
 }
 
 func (m *onnxModel) close() {

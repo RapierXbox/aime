@@ -70,12 +70,20 @@ export const commands = {
 	aimeChangePassword: (currentPassword: string, newPassword: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_change_password", { currentPassword, newPassword })),
 	/**  deletes the account with everything the server has of it, local mail stays */
 	aimeDeleteAccount: (password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_delete_account", { password })),
+	searchIndex: () => typedError<SearchIndex, AimeError>(__TAURI_INVOKE("search_index")),
+	/**  While on, the text of all mail is sent to the aime server. Nothing is sent before it was turned on. */
+	searchSetEnabled: (enabled: boolean) => typedError<null, AimeError>(__TAURI_INVOKE("search_set_enabled", { enabled })),
+	/**  continues with the index after it stopped */
+	searchResume: () => typedError<null, AimeError>(__TAURI_INVOKE("search_resume")),
+	/**  the mails of all accounts that fit best, best first */
+	searchMail: (query: string) => typedError<SearchHit[], AimeError>(__TAURI_INVOKE("search_mail", { query })),
 };
 
 /** Events */
 export const events = {
 	aimeAuth: makeEvent<AimeAuth>("aime-auth"),
 	invalidateEvent: makeEvent<InvalidateEvent>("invalidate-event"),
+	searchIndex: makeEvent<SearchIndex>("search-index"),
 };
 
 /* Types */
@@ -105,7 +113,7 @@ export type AimeDevice = {
 
 export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
 /**  the server found the input invalid and says why */
-{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" };
+{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "Database" };
 
 export type AimeUsage = {
 	since: string,
@@ -267,6 +275,28 @@ export type RemoteDraft = {
 	operation_id: string | null,
 	from: string,
 };
+
+export type SearchHit = {
+	account_id: string,
+	/**  without contents */
+	message: Message,
+};
+
+/**  How far the index is, also sent as an event whenever it changes */
+export type SearchIndex = {
+	enabled: boolean,
+	/**  mails that can be found */
+	indexed: number,
+	/**  all mails, except spam, trash and drafts */
+	total: number,
+	state: SearchIndexState,
+};
+
+export type SearchIndexState = 
+/**  nothing to do, or turned off */
+{ kind: "Idle" } | { kind: "Running" } | { kind: "Stopped"; error: AimeError; 
+/**  null if it waits for the user */
+retry_in_secs: number | null };
 
 export type SendResolution = "ConfirmSent" | "AllowManualRetry";
 

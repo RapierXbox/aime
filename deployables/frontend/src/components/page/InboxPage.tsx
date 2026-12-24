@@ -3,6 +3,7 @@ import { qk } from "@/lib/queryKeys";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import React from "react";
 import { cn } from "@/lib/utils";
+import { displayName, formatDateHeader } from "@/lib/mailFormat";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
 import { Progress as ProgressBar } from "radix-ui";
@@ -101,16 +102,6 @@ const SyncProgress: React.FC<{ accountId: string }> = ({ accountId }) => {
     </div>
   );
 };
-
-// MM:HH for recent messages, DD.MM.YY for older ones
-const formatDateHeader = (d: Date) =>
-  Date.now() - d.getTime() < 864e5
-    ? d.toLocaleTimeString("de-DE", { timeStyle: "short" })
-    : d.toLocaleDateString("de-DE", { dateStyle: "short" });
-
-// "Name" <a@b> | Name <a@b> | a@b
-const displayName = (addr: string) =>
-  addr.match(/^\s*"?(.*?)"?\s*<.*>\s*$/)?.[1] || addr;
 
 const EmailPreview: React.FC<{
   message: Message;
