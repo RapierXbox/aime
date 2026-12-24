@@ -30,3 +30,9 @@ deployables/frontend/src-tauri/google_client_secret.json
 id_ed25519
 
 .vscode/
+
+# fhe server stays local
+deployables/fhe/
+deployables/backend/internal/fhe/
+deployables/backend/**/*_fhe.go
+deploy/compose/docker-compose.fhe.yml
