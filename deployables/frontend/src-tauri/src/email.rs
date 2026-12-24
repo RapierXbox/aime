@@ -93,7 +93,6 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
                     .wrap_connector(http_connector),
             );
 
-
     // while oauth2 uses a reqwest client,
     // so we need to deal with 2 clients right now.
     // TODO: check if you can use hyper for both

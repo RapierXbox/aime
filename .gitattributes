@@ -1,0 +1,3 @@
+# sh scripts break with crlf on windows checkouts
+*.sh text eol=lf
+.githooks/* text eol=lf
