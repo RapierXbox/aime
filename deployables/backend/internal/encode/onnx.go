@@ -6,9 +6,11 @@ package encode
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -151,7 +153,11 @@ func openModel(dir string, opts *ort.SessionOptions) (*onnxModel, error) {
 	if len(outputs) == 0 {
 		return nil, errors.New("model has no outputs")
 	}
-	m := &onnxModel{name: modelName(dir), outDims: outputs[0].Dimensions}
+	name, err := modelName(dir, modelPath)
+	if err != nil {
+		return nil, err
+	}
+	m := &onnxModel{name: name, outDims: outputs[0].Dimensions}
 	for _, in := range inputs {
 		switch in.Name {
 		case "input_ids", "attention_mask", "token_type_ids":
@@ -180,17 +186,27 @@ func openModel(dir string, opts *ort.SessionOptions) (*onnxModel, error) {
 	return m, nil
 }
 
-// modelName reads optimum's config.json if present, else the directory name
-func modelName(dir string) string {
+// modelName reads optimum's config.json if present, else the directory name and a hash of the
+// graph. clients store the vectors and tell by the name when they come from another model
+func modelName(dir, modelPath string) (string, error) {
 	if raw, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
 		var cfg struct {
 			Name string `json:"_name_or_path"`
 		}
 		if json.Unmarshal(raw, &cfg) == nil && cfg.Name != "" {
-			return cfg.Name
+			return cfg.Name, nil
 		}
 	}
-	return "onnx-" + filepath.Base(dir)
+	f, err := os.Open(modelPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("onnx-%s-%x", filepath.Base(dir), h.Sum(nil)[:4]), nil
 }
 
 func (m *onnxModel) close() {

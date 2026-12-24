@@ -8,16 +8,57 @@ import { Button } from "@/components/ui/button";
 import DOMPurify from "dompurify";
 import { DevOnly } from "@/components/dev/DevOnly";
 import { supportsDarkMode } from "@/lib/emailColorScheme";
-import { Forward, Reply, ReplyAll } from "lucide-react";
+import { Forward, Reply, ReplyAll, X } from "lucide-react";
 
-// email links must never navigate anywhere yet, so strip hrefs at sanitize time
-// rather than trying to intercept clicks across the iframe boundary
+// email links must never navigate anywhere, so strip hrefs at sanitize time.
+// The target is kept in data-href, to show it and let the user copy it
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-  if (node.tagName === "A") {
-    node.removeAttribute("href");
-    node.removeAttribute("target");
-  }
+  // never trust a data-href that the mail brought along
+  node.removeAttribute("data-href");
+  // a title inside a link would hide the real target in the tooltip
+  if (node.parentElement?.closest("[data-href]")) node.removeAttribute("title");
+  // lower case: svg <a> reports "a", and <area> is a link too
+  const tag = node.nodeName.toLowerCase();
+  const isLink = tag === "a" || tag === "area";
+  const href =
+    node.getAttribute("href") ?? node.getAttribute("xlink:href") ?? "";
+  // WebKit follows href on MathML elements too, so only svg images and
+  // references within the document keep theirs
+  if (!isLink && (["image", "feimage"].includes(tag) || href.startsWith("#")))
+    return;
+  node.removeAttribute("href");
+  node.removeAttribute("xlink:href");
+  if (!isLink) return;
+  node.removeAttribute("target");
+  const url = linkTarget(href);
+  if (url === null) return;
+  node.setAttribute("data-href", url);
+  node.setAttribute("title", url);
+  node.setAttribute("tabindex", "0");
 });
+
+// normalized, so lookalike host names show as punycode and invisible or right to
+// left characters are escaped instead of reordering what the user reads
+function linkTarget(href: string) {
+  if (!/^\s*(https?|mailto):/i.test(href)) return null;
+  try {
+    return new URL(href.trim()).href;
+  } catch {
+    return null;
+  }
+}
+
+// A sandbox does not stop a document from fetching images, fonts or CSS, so the
+// frame gets its own policy. Without it, opening a mail tells the sender
+// (tracking pixel) when and from which IP it was read
+const contentPolicy = (remoteImages: boolean) =>
+  `default-src 'none'; style-src 'unsafe-inline'; font-src data:; form-action 'none'; img-src data:${remoteImages ? " https: http:" : ""}`;
+
+// only decides whether to offer "Load images", the policy above does the blocking
+const hasRemoteImages = (html: string) =>
+  /(?:\s(?:src|srcset|background|poster)\s*=\s*["']?|<(?:fe)?image\s[^>]*href\s*=\s*["']?|url\(\s*(?:["']|&quot;)?)\s*(?:https?:)?\/\//i.test(
+    html,
+  );
 
 export const MessageViewHeader: React.FC<{ message: Message, accountId: string }> =
   ({ message }) => {
@@ -60,31 +101,94 @@ const DEFAULT_BODY_STYLE =
   "font-family: ui-sans-serif, system-ui, sans-serif; font-size: 14px;";
 
 // isolates email HTML in its own document so <style>/font-family rules can't
-// leak into the app chrome; sandboxed with no scripts, no same-origin access.
+// leak into the app chrome; sandboxed with no scripts, and nothing is fetched
+// from the network until the user asks for the images.
 // fills the available space and scrolls internally, or with `fit` grows to its
-// content height so it scrolls with the surrounding page
+// content height so it scrolls with the surrounding page.
+// Callers key this per mail, so "Load images" does not carry over to the next one
 export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean }> = React.memo(({ html, fit }) => {
   // dark-safe mail follows the app theme on a transparent canvas; everything else
   // is pinned to light on white paper, since its colors assume a white background
   const scheme = supportsDarkMode(html) ? "light dark" : "light";
-  return <iframe
-    sandbox="allow-same-origin"
-    className="w-full h-full border-0"
-    // must match the document's scheme, or the browser paints an opaque canvas behind it
-    style={{ colorScheme: scheme }}
-    // fit: flow-root keeps child margins/floats inside body so offsetHeight is the full
-    // content height; vertical overflow hidden so only wide content scrolls (sideways) here.
-    // WHOLE_DOCUMENT keeps <html>/<body> attributes: mail often hangs its dark-mode
-    // class and background on <body>, and a fragment sanitize drops them
-    srcDoc={`<style>:root{color-scheme:${scheme}${scheme === "light" ? ";background:#fff" : ""}}body{${DEFAULT_BODY_STYLE}}::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}::-webkit-scrollbar-thumb{background-color:rgba(128,128,128,.45);background-clip:content-box;border:2px solid transparent;border-radius:4px}${fit ? "html{overflow-x:auto;overflow-y:hidden}body{display:flow-root}" : ""}</style>${DOMPurify.sanitize(html, { WHOLE_DOCUMENT: true })}`}
-    onLoad={fit ? (e) => {
-      const frame = e.currentTarget;
-      const root = frame.contentDocument!.documentElement;
-      // re-fit when a width change reflows the content
-      new ResizeObserver(() => { frame.style.height = `${root.offsetHeight}px`; }).observe(root);
-    } : undefined}
-  />;
+  // WHOLE_DOCUMENT keeps <html>/<body> attributes: mail often hangs its dark-mode
+  // class and background on <body>, and a fragment sanitize drops them
+  const clean = React.useMemo(
+    () => DOMPurify.sanitize(html, { WHOLE_DOCUMENT: true }),
+    [html],
+  );
+  const [images, setImages] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
+
+  // the frame runs no scripts, but the app can listen inside it
+  const watchLinks = (doc: Document) => {
+    const open = (e: Event) => {
+      // no instanceof: the frame has its own globals
+      const target = e.target as Element | null;
+      const url = target?.closest?.("[data-href]")?.getAttribute("data-href");
+      if (url) setLink(url);
+    };
+    doc.addEventListener("click", open);
+    doc.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") open(e);
+    });
+  };
+
+  return (
+    <div className={fit ? "flex flex-col" : "h-full flex flex-col"}>
+      {!images && hasRemoteImages(clean) && (
+        <div className="shrink-0 flex flex-wrap items-center gap-2 mb-2 px-2 py-1 border border-border text-xs text-muted-foreground">
+          <span>Remote images are blocked to stop tracking.</span>
+          <Button variant="outline" size="xs" className="ml-auto rounded-none" onClick={() => setImages(true)}>
+            Load images
+          </Button>
+        </div>
+      )}
+      {link !== null && <LinkBar url={link} onClose={() => setLink(null)} />}
+      <iframe
+        sandbox="allow-same-origin"
+        title="Message content"
+        className={fit ? "w-full border-0" : "w-full flex-1 min-h-0 border-0"}
+        // must match the document's scheme, or the browser paints an opaque canvas behind it
+        style={{ colorScheme: scheme }}
+        // fit: flow-root keeps child margins/floats inside body so offsetHeight is the full
+        // content height; vertical overflow hidden so only wide content scrolls (sideways) here.
+        // the policy has to come first, it does not cover what was parsed before it
+        srcDoc={`<meta http-equiv="Content-Security-Policy" content="${contentPolicy(images)}"><meta name="referrer" content="no-referrer"><style>:root{color-scheme:${scheme}${scheme === "light" ? ";background:#fff" : ""}}body{${DEFAULT_BODY_STYLE}}[data-href]{cursor:pointer;text-decoration:underline}::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}::-webkit-scrollbar-thumb{background-color:rgba(128,128,128,.45);background-clip:content-box;border:2px solid transparent;border-radius:4px}${fit ? "html{overflow-x:auto;overflow-y:hidden}body{display:flow-root}" : ""}</style>${clean}`}
+        onLoad={(e) => {
+          const frame = e.currentTarget;
+          const doc = frame.contentDocument;
+          if (!doc) return;
+          watchLinks(doc);
+          if (!fit) return;
+          const root = doc.documentElement;
+          // re-fit when a width change reflows the content
+          new ResizeObserver(() => { frame.style.height = `${root.offsetHeight}px`; }).observe(root);
+        }}
+      />
+    </div>
+  );
 });
+
+// where a clicked link would lead. The text of a link says nothing about that
+function LinkBar({ url, onClose }: { url: string; onClose: () => void }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  return (
+    <div role="status" className="shrink-0 flex items-center gap-2 mb-2 px-2 py-1 border border-border text-xs">
+      <span className="min-w-0 max-h-24 overflow-y-auto break-all select-all">{url}</span>
+      <Button
+        variant="outline"
+        size="xs"
+        className="ml-auto rounded-none"
+        onClick={() => void navigator.clipboard.writeText(url).then(() => setCopied(url), () => {})}
+      >
+        {copied === url ? "Copied" : "Copy link"}
+      </Button>
+      <Button variant="ghost" size="icon-xs" className="rounded-none" aria-label="Close link" onClick={onClose}>
+        <X />
+      </Button>
+    </div>
+  );
+}
 
 // headers come from the list row in the nav store, so they paint immediately;
 // only the bodies are fetched here
@@ -107,24 +211,28 @@ export const MessageView: React.FC<{ accountId: string; message: Message }> =
     return (
       <div className="min-w-0 h-full flex flex-col">
         <MessageViewHeader message={q.data ?? message} accountId={accountId} />
-        <ReplyActions accountId={accountId} messageId={msgId} />
+        <ReplyActions key={msgId} accountId={accountId} messageId={msgId} />
 
         {/* wide email HTML scrolls here, so the header stays put */}
         <div className="p-4 pt-4 flex-1 min-h-0 overflow-auto">
           {msgId === null ? null : q.isPending ? (
             <p className="text-sm text-muted-foreground">Loading…</p>
           ) : q.isError ? (
-            <p className="text-sm text-destructive">Failed to load message</p>
+            <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+              Failed to load message
+              <Button variant="outline" size="xs" className="rounded-none text-foreground" onClick={() => void q.refetch()}>
+                Try again
+              </Button>
+            </div>
           ) : body === null ? (
             // a skeleton row is listed but not hydrated yet: not an error
             <p className="text-sm text-muted-foreground">
-              Message not found on disk
+              This message is not downloaded yet. Sync the account to get it.
             </p>
           ) : body.mime_type === "text/html" ? (
-            // remote images not blocked yet, add when attachment/cid handling lands
-            <EmailBodyFrame html={body.body} />
+            <EmailBodyFrame key={msgId} html={body.body} />
           ) : (
-            <div className="text-sm whitespace-pre-wrap">{body.body}</div>
+            <div className="text-sm whitespace-pre-wrap wrap-anywhere">{body.body}</div>
           )}
         </div>
       </div>

@@ -59,6 +59,12 @@ export function aimeErrorMessage(
       return "The aime server sent an unexpected answer. The app may be outdated.";
     case "Keyring":
       return "Could not access the keyring of this system, where the login is kept.";
+    case "OutOfCredits":
+      return "You have no credits left.";
+    case "SearchOff":
+      return "The search is turned off. Turn it on in the settings.";
+    case "Database":
+      return "Could not read the mail on this device. See the log for details.";
   }
 }
 
