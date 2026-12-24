@@ -441,7 +441,7 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "backup unavailable")
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read only, nothing to lose
 
 	rc := http.NewResponseController(w)
 	if err := rc.SetWriteDeadline(time.Now().Add(s.Cfg.BackupTimeout)); err != nil {

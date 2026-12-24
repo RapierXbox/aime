@@ -35,9 +35,9 @@ type Config struct {
 
 func Load() (*Config, error) {
 	httpaddr := getenv("HTTP_ADDR", ":8080")
-	database_url, ok := os.LookupEnv("DATABASE_URL")
-	if !ok {
-		return nil, errors.New("DATABASE_URL not defined or empty!")
+	database_url := getenv("DATABASE_URL", "")
+	if database_url == "" {
+		return nil, errors.New("DATABASE_URL not defined or empty")
 	}
 	env := getenv("APP_ENV", "dev")
 	switch env {

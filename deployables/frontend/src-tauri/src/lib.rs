@@ -18,6 +18,7 @@ use thiserror::Error;
 #[cfg(debug_assertions)]
 use specta_typescript::Typescript;
 
+mod aime;
 mod email;
 pub mod error;
 mod secret_store;
@@ -85,9 +86,22 @@ fn command_builder() -> Builder<tauri::Wry> {
             email::drafts::delete_draft,
             email::drafts::send_draft,
             email::drafts::resolve_send_attempt,
-            email::drafts::open_gmail
+            email::drafts::open_gmail,
+            aime::aime_auth,
+            aime::aime_sign_up,
+            aime::aime_log_in,
+            aime::aime_log_out,
+            aime::aime_log_out_everywhere,
+            aime::aime_account,
+            aime::aime_usage,
+            aime::aime_list_devices,
+            aime::aime_rename_device,
+            aime::aime_remove_device,
+            aime::aime_create_enrollment_token,
+            aime::aime_change_password,
+            aime::aime_delete_account
         ])
-        .events(collect_events![InvalidateEvent])
+        .events(collect_events![InvalidateEvent, aime::AimeAuth])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -173,6 +187,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     app.manage(pool);
 
+    aime::setup(app);
+
     Ok(())
 }
 
@@ -207,7 +223,12 @@ mod tests {
 
     #[test]
     fn export_bindings() {
-        super::command_builder().export(specta_typescript::Typescript::default(), concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts")).unwrap();
+        super::command_builder()
+            .export(
+                specta_typescript::Typescript::default(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts"),
+            )
+            .unwrap();
     }
 
     #[test]

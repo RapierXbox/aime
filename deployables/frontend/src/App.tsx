@@ -18,6 +18,7 @@ import {
 } from "./components/ui/dialog";
 import DraftsPage from "./components/page/drafts/DraftsPage";
 import DraftSync from "./components/page/drafts/DraftSync";
+import AimeSession from "./components/AimeSession";
 import { invalidationKeys } from "./lib/invalidation";
 import { flushAllDrafts } from "./lib/DraftStore";
 import InboxPage from "./components/page/InboxPage";
@@ -96,6 +97,7 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <DraftSync />
+      <AimeSession />
       <SidebarProvider className="h-svh">
         <AppSidebar side="left" className="" />
         <SidebarInset className="min-h-0 overflow-hidden">

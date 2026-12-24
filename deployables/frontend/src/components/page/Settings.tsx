@@ -1,11 +1,23 @@
 import AccountSection from "./settings/AccountSection";
 import ApplicationSection from "./settings/ApplicationSection";
+import DevicesSection from "./settings/DevicesSection";
+import SecuritySection from "./settings/SecuritySection";
 import { Separator } from "../ui/separator";
-import { LaptopMinimal, User, type LucideProps } from "lucide-react";
+import {
+  KeyRound,
+  LaptopMinimal,
+  MonitorSmartphone,
+  User,
+  type LucideProps,
+} from "lucide-react";
 import { useNavigationStore } from "@/lib/NavigationStore";
 
 /// the individual sections of the settings page
-export type SettingsSection = "account" | "application";
+export type SettingsSection =
+  | "account"
+  | "application"
+  | "devices"
+  | "security";
 
 const LoginPage: React.FC = () => {
   const openSettings = useNavigationStore((state) => state.openSettings);
@@ -59,6 +71,18 @@ const SECTIONS: {
     icon: LaptopMinimal,
   },
   { name: "Account", id: "account", component: AccountSection, icon: User },
+  {
+    name: "Devices",
+    id: "devices",
+    component: DevicesSection,
+    icon: MonitorSmartphone,
+  },
+  {
+    name: "Security",
+    id: "security",
+    component: SecuritySection,
+    icon: KeyRound,
+  },
 ];
 
 export default LoginPage;

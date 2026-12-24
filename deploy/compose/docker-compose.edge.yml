@@ -1,8 +1,17 @@
 # server edge overlay... makes services reachable over wg
+# the passwords have dev defaults in the base file, here they must be set
 services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+  backend:
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
   caddy:
     ports:
       - "${WG_ADDR:?WG_ADDR must be the wireguard ip, an empty value would bind every interface}:80:80"
   grafana:
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set}
     ports:
       - "${WG_ADDR:?WG_ADDR must be the wireguard ip}:3000:3000"

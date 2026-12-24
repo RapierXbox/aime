@@ -48,19 +48,94 @@ export const commands = {
 	sendDraft: (draftId: string, expectedRevision: number) => typedError<Draft, AppError>(__TAURI_INVOKE("send_draft", { draftId, expectedRevision })),
 	resolveSendAttempt: (attemptId: string, resolution: SendResolution) => typedError<Draft, AppError>(__TAURI_INVOKE("resolve_send_attempt", { attemptId, resolution })),
 	openGmail: (accountId: string, sent: boolean) => typedError<null, AppError>(__TAURI_INVOKE("open_gmail", { accountId, sent })),
+	/**  login state as stored on this device, does not need the server */
+	aimeAuth: () => typedError<AimeAuth, AimeError>(__TAURI_INVOKE("aime_auth")),
+	/**  creates an account without logging in to it */
+	aimeSignUp: (email: string, password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_sign_up", { email, password })),
+	/**  enrolls this device on the account */
+	aimeLogIn: (method: LoginMethod) => typedError<AimeAuth, AimeError>(__TAURI_INVOKE("aime_log_in", { method })),
+	/**  removes this device from the account */
+	aimeLogOut: () => typedError<LogOutResult, AimeError>(__TAURI_INVOKE("aime_log_out")),
+	/**  removes every device from the account */
+	aimeLogOutEverywhere: () => typedError<LogOutResult, AimeError>(__TAURI_INVOKE("aime_log_out_everywhere")),
+	aimeAccount: () => typedError<AimeAccount, AimeError>(__TAURI_INVOKE("aime_account")),
+	/**  what was used in the last `days` (1 to 365) */
+	aimeUsage: (days: number) => typedError<AimeUsage, AimeError>(__TAURI_INVOKE("aime_usage", { days })),
+	aimeListDevices: () => typedError<AimeDevice[], AimeError>(__TAURI_INVOKE("aime_list_devices")),
+	aimeRenameDevice: (deviceId: DeviceId, name: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_rename_device", { deviceId, name })),
+	/**  the device loses access at once, removing this device is the same as logging out */
+	aimeRemoveDevice: (deviceId: DeviceId) => typedError<null, AimeError>(__TAURI_INVOKE("aime_remove_device", { deviceId })),
+	/**  a token to log in another device with, valid once and for a few minutes */
+	aimeCreateEnrollmentToken: (password: string) => typedError<EnrollmentToken, AimeError>(__TAURI_INVOKE("aime_create_enrollment_token", { password })),
+	aimeChangePassword: (currentPassword: string, newPassword: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_change_password", { currentPassword, newPassword })),
+	/**  deletes the account with everything the server has of it, local mail stays */
+	aimeDeleteAccount: (password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_delete_account", { password })),
 };
 
 /** Events */
 export const events = {
+	aimeAuth: makeEvent<AimeAuth>("aime-auth"),
 	invalidateEvent: makeEvent<InvalidateEvent>("invalidate-event"),
 };
 
 /* Types */
+export type AimeAccount = {
+	account_id: number,
+	email: string,
+	balance_microcredits: number,
+	created_at: string,
+};
+
+/**  Login state of this device, also sent as an event whenever it changes */
+export type AimeAuth = { status: "LoggedOut"; 
+/**  the login ended because the server does not know this device anymore */
+device_removed: boolean } | { status: "LoggedIn"; 
+/**  not known yet if the server was never reached after a login with an enrollment token */
+email: string | null };
+
+export type AimeDevice = {
+	id: number,
+	name: string,
+	created_at: string,
+	/**  last time the device opened a session */
+	last_seen: string | null,
+	/**  this device */
+	current: boolean,
+};
+
+export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
+/**  the server found the input invalid and says why */
+{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" };
+
+export type AimeUsage = {
+	since: string,
+	rows: AimeUsageRow[],
+	total: AimeUsageTotal,
+};
+
+export type AimeUsageRow = {
+	/**  embed, rerank or storage */
+	kind: string,
+	model: string,
+	unit: string,
+	calls: number,
+	quantity: number,
+	cost_microcredits: number,
+};
+
+export type AimeUsageTotal = {
+	calls: number,
+	cost_microcredits: number,
+};
+
 export type AppError = "DraftNotFound" | "DraftRevisionConflict" | "DraftLocked" | "InvalidRecipients" | "InvalidReplyHeaders" | "EmailAuthorizationRequired" | "EmailProviderRejected" | "EmailNetworkError" | "EmailOutcomeUnknown" | "MissingDbPath" | "GmailResponseIncomplete" | "OAuth" | ({ HttpErr: number }) & { GmailApiErr?: never; GmailErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | ({ Sqlx: SqlxError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Tauri?: never } | ({ Io: IoError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Serde?: never; Sqlx?: never; Tauri?: never } | "UrlParseError" | "KeyringSaveError" | "KeyringLoadError" | "AccountTypeMismatch" | "GmailMissingLabels" | ({ Serde: SerdeError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Sqlx?: never; Tauri?: never } | ({ Tauri: TauriError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never } | "AccountNotFound" | ({ GmailErr: GmailError }) & { GmailApiErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | ({ GmailApiErr: GmailApiError }) & { GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | "ParseAccountID" | "ParseSyncCursor" | "InvalidEmailBody";
 
 export type ComposeMode = "New" | "Reply" | "ReplyAll" | "Forward";
 
 export type ConflictChoice = "UseGmail" | "KeepLocalAsCopy";
+
+/**  Newtype because specta only exports an i64 when told how */
+export type DeviceId = number;
 
 export type Draft = {
 	id: string,
@@ -93,6 +168,11 @@ export type DraftFields = {
 };
 
 export type DraftStatus = "Local" | "Synced" | "Conflict" | "Missing" | "Unsupported" | "Sending" | "Unknown" | "Sent" | "Deleted";
+
+export type EnrollmentToken = {
+	enrollment_token: string,
+	expires_at: string,
+};
 
 export type GmailApiError = "HttpError" | ({ UploadSizeLimitExceeded: {
 	resource_size: number | null,
@@ -127,6 +207,16 @@ export type ListMessages = {
 	messages: Message[],
 	next_page_param: number | null,
 };
+
+export type LogOutResult = {
+	/**  false if the server could not be reached, the device is then still listed on the account */
+	device_removed: boolean,
+};
+
+/**  The ways to prove who you are. Each one is traded for an enrollment token. */
+export type LoginMethod = { kind: "Password"; email: string; password: string } | 
+/**  created on a device that is already logged in */
+{ kind: "EnrollmentToken"; token: string };
 
 export type MailBox = "INBOX" | "SENT" | "DRAFT" | "STARRED" | "TRASH" | "SPAM";
 
