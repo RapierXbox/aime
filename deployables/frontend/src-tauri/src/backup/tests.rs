@@ -708,7 +708,10 @@ impl BackupServer for RealServer {
 async fn end_to_end_with_a_real_backend() {
     let url = std::env::var("AIME_E2E_URL").expect("AIME_E2E_URL");
     let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-    let (email, password) = (format!("backup-{unique}@example.com"), "even more correct horse");
+    let (email, password) = (
+        format!("backup-{unique}@example.com"),
+        "even more correct horse",
+    );
 
     let laptop = Device::new(&RealServer::log_in(&url, &email, password).await).await;
     laptop.write("hello").await;
