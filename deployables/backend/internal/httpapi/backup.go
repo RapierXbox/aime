@@ -2,14 +2,17 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rapierxbox/aime/backend/internal/billing"
@@ -22,6 +25,8 @@ const (
 	backupMetaHeader     = "X-Backup-Meta"     // json the client needs to decrypt (kdf params, nonce ...), opaque to us
 	backupParentHeader   = "X-Backup-Parent"   // id of the backup this one is a delta of, optional
 	maxBackupMeta        = 4 << 10
+
+	backupCommitTimeout = 30 * time.Second
 )
 
 type backupRes struct {
@@ -144,6 +149,19 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, "backup limit reached, delete one first")
 		return
 	}
+	if quota := s.backupQuota(); quota.TotalCapBytes > 0 {
+		total, err := s.Store.TotalStored(r.Context())
+		if err != nil {
+			s.Log.Error("failed to read total storage", "error", err)
+			s.writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		if total+r.ContentLength > quota.TotalCapBytes {
+			result = "rejected"
+			s.writeError(w, http.StatusInsufficientStorage, "server storage is full")
+			return
+		}
+	}
 
 	// one upload per account, a few server wide: bounds .part files on disk
 	release, ok := s.acquireUpload(accountID)
@@ -157,14 +175,12 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 
 	// the server wide 60s read/write timeouts are far too short for a multi GB body
 	rc := http.NewResponseController(w)
-	if err := rc.SetReadDeadline(time.Now().Add(s.Cfg.BackupTimeout)); err != nil {
-		s.Log.Warn("cannot extend read deadline", "error", err)
-	}
 	if err := rc.SetWriteDeadline(time.Now().Add(s.Cfg.BackupTimeout)); err != nil {
 		s.Log.Warn("cannot extend write deadline", "error", err)
 	}
 
-	rel, size, sum, err := s.Blobs.Write(accountID, http.MaxBytesReader(w, r.Body, maxBytes))
+	body := newUploadBody(http.MaxBytesReader(w, r.Body, maxBytes), rc, s.Cfg.BackupTimeout)
+	rel, size, sum, err := s.Blobs.Write(accountID, body)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -172,7 +188,17 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("backup too large, max %d MB", s.Cfg.MaxBackupMB))
 			return
 		}
+		if body.err != nil {
+			result = "rejected"
+			s.Log.Warn("backup upload broke off", "error", body.err)
+			s.writeError(w, http.StatusBadRequest, "upload incomplete")
+			return
+		}
 		s.Log.Error("failed to store backup", "error", err)
+		if errors.Is(err, syscall.ENOSPC) {
+			s.writeError(w, http.StatusInsufficientStorage, "server storage is full")
+			return
+		}
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
@@ -196,7 +222,10 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b, err := s.Store.CreateBackup(r.Context(), accountID, s.backupQuota(), s.Billing, store.NewBackup{
+	// all bytes are here, a client that hangs up now must not cancel the commit halfway
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), backupCommitTimeout)
+	defer cancel()
+	b, err := s.Store.CreateBackup(commitCtx, accountID, s.backupQuota(), s.Billing, store.NewBackup{
 		ParentID:    parentID,
 		StoragePath: rel,
 		SizeBytes:   size,
@@ -233,14 +262,56 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w)
 		return
 	case err != nil:
-		discard()
-		s.Log.Error("failed to record backup", "error", err)
+		// no discard: if only the answer to the commit got lost there is a row, and a row without its
+		// file is a dead backup. without a row the sweep removes the file
+		s.Log.Error("failed to record backup", "error", err, "path", rel)
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
 
 	result = "ok"
 	s.writeJSON(w, http.StatusCreated, backupUploadRes{backupRes: toBackupRes(b), StorageUsedBytes: used + size})
+}
+
+// an upload has to keep moving: a client that vanished, or one that drips single bytes, would otherwise
+// hold one of the few upload slots and lock its own account until BACKUP_TIMEOUT
+var (
+	uploadIdle    = 60 * time.Second // longest pause, also the head start for the rate below
+	uploadMinRate = 16 << 10         // bytes per second on average
+)
+
+type uploadBody struct {
+	r     io.Reader
+	rc    *http.ResponseController
+	start time.Time
+	end   time.Time // BACKUP_TIMEOUT
+	n     int64
+	err   error // why reading from the client failed, stays nil when the disk is the problem
+}
+
+func newUploadBody(r io.Reader, rc *http.ResponseController, timeout time.Duration) *uploadBody {
+	now := time.Now()
+	return &uploadBody{r: r, rc: rc, start: now, end: now.Add(timeout)}
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	deadline := time.Now().Add(uploadIdle)
+	if t := b.start.Add(uploadIdle + time.Duration(b.n/int64(uploadMinRate))*time.Second); t.Before(deadline) {
+		deadline = t
+	}
+	if b.end.Before(deadline) {
+		deadline = b.end
+	}
+	_ = b.rc.SetReadDeadline(deadline)
+
+	n, err := b.r.Read(p)
+	b.n += int64(n)
+	if err == io.EOF {
+		_ = b.rc.SetReadDeadline(b.end) // syncing a big file takes a while, and a passed deadline cancels the request
+	} else if err != nil {
+		b.err = err
+	}
+	return n, err
 }
 
 func (s *Server) backupQuota() store.Quota {
@@ -441,14 +512,14 @@ func (s *Server) handlePruneBackups(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w)
 		return
 	}
-	before, err := strconv.Atoi(r.URL.Query().Get("before_version"))
+	before, err := strconv.ParseInt(r.URL.Query().Get("before_version"), 10, 32) // versions are int4
 	if err != nil || before <= 0 {
 		result = "rejected"
 		s.writeError(w, http.StatusBadRequest, "before_version must be a version number")
 		return
 	}
 
-	pruned, err := s.Store.PruneBackups(r.Context(), accountID, before, s.Billing)
+	pruned, err := s.Store.PruneBackups(r.Context(), accountID, int(before), s.Billing)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		result = "rejected"

@@ -30,6 +30,7 @@ type Server struct {
 	uploadSem chan struct{} // see backup.go acquireUpload
 	uploadMu  sync.Mutex
 	uploading map[int64]struct{}
+	ready     readyCache
 
 	// per client ip; clients behind one nat/wg hub share a bucket
 	limitAuth   *ipLimiter // login + signup (argon2)

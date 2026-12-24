@@ -190,6 +190,9 @@ func settleStorageTx(ctx context.Context, tx pgx.Tx, accountID int64, pricer Sto
 	}
 	if billedAt != nil {
 		elapsed := now.Sub(*billedAt)
+		if elapsed <= 0 {
+			return used, 0, nil // already paid beyond now; moving the mark back would bill that time twice
+		}
 		if cost = pricer.StorageCost(used, elapsed); cost > 0 {
 			_, err := chargeTx(ctx, tx, accountID, UsageEvent{
 				Kind:             "storage",

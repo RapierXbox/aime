@@ -127,27 +127,31 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 // --
 
 // verifyAccountPassword is the shared gate for destructive account actions
-func (s *Server) verifyAccountPassword(w http.ResponseWriter, r *http.Request, accountID int64, password string) bool {
+func (s *Server) verifyAccountPassword(w http.ResponseWriter, r *http.Request, accountID int64, password string) (store.Account, bool) {
 	acct, err := s.Store.AccountAuth(r.Context(), accountID)
 	if errors.Is(err, store.ErrNotFound) {
 		s.writeUnauthorized(w)
-		return false
+		return store.Account{}, false
 	}
 	if err != nil {
 		s.Log.Error("failed to load account credentials", "error", err)
 		s.writeError(w, http.StatusInternalServerError, "internal")
-		return false
+		return store.Account{}, false
 	}
 	var valid bool
 	if !s.withArgon(w, r, func() { valid = auth.VerifyPassword(password, acct.PasswordHash, acct.PasswordSalt) }) {
-		return false
+		return store.Account{}, false
 	}
 	if !valid {
-		s.Metrics.IncAuth("login_fail")
-		s.writeError(w, http.StatusUnauthorized, "invalid password")
-		return false
+		s.writeInvalidPassword(w)
+		return store.Account{}, false
 	}
-	return true
+	return acct, true
+}
+
+func (s *Server) writeInvalidPassword(w http.ResponseWriter) {
+	s.Metrics.IncAuth("login_fail")
+	s.writeError(w, http.StatusUnauthorized, "invalid password")
 }
 
 type changePasswordReq struct {
@@ -155,9 +159,14 @@ type changePasswordReq struct {
 	NewPassword     string `json:"new_password"`
 }
 
-// POST /v1/account/password: every other session is revoked, the calling one stays
+// POST /v1/account/password: every other session and open enrollment token is revoked, the calling session stays
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := AccountFromContext(r.Context())
+	if !ok {
+		s.writeUnauthorized(w)
+		return
+	}
+	session, ok := sessionFromContext(r.Context())
 	if !ok {
 		s.writeUnauthorized(w)
 		return
@@ -170,7 +179,8 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "password too short")
 		return
 	}
-	if !s.verifyAccountPassword(w, r, accountID, req.CurrentPassword) {
+	acct, ok := s.verifyAccountPassword(w, r, accountID, req.CurrentPassword)
+	if !ok {
 		return
 	}
 
@@ -178,15 +188,15 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if !s.withArgon(w, r, func() { hash, salt = auth.HashPassword(req.NewPassword) }) {
 		return
 	}
-	if err := s.Store.UpdatePassword(r.Context(), accountID, hash, salt); err != nil {
-		s.Log.Error("failed to update password", "error", err)
-		s.writeError(w, http.StatusInternalServerError, "internal")
+	err := s.Store.ChangePassword(r.Context(), accountID, acct.PasswordHash, hash, salt, session)
+	if errors.Is(err, store.ErrNotFound) {
+		s.writeInvalidPassword(w) // changed by someone else a moment ago
 		return
 	}
-	keep, _ := sessionFromContext(r.Context())
-	if _, err := s.Store.DeleteSessions(r.Context(), accountID, keep); err != nil {
-		// password is changed; a leftover session is the smaller problem, but say so
-		s.Log.Error("failed to revoke other sessions after password change", "error", err, "account_id", accountID)
+	if err != nil {
+		s.Log.Error("failed to change password", "error", err)
+		s.writeError(w, http.StatusInternalServerError, "internal")
+		return
 	}
 	s.Metrics.IncAuth("password_change")
 	w.WriteHeader(http.StatusNoContent)
@@ -207,7 +217,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	if err := s.decodeJSON(w, r, &req); err != nil {
 		return
 	}
-	if !s.verifyAccountPassword(w, r, accountID, req.Password) {
+	if _, ok := s.verifyAccountPassword(w, r, accountID, req.Password); !ok {
 		return
 	}
 

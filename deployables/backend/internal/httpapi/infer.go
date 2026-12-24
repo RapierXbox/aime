@@ -18,10 +18,7 @@ const (
 // runInference: precheck -> slot + timeout -> metric -> charge. the only place a model gets called.
 // texts is the batch size, only used for metrics
 func (s *Server) runInference(ctx context.Context, accountID int64, kind encode.Kind, texts int, fn func(ctx context.Context) (encode.Usage, error)) (billing.Receipt, error) {
-	if err := s.Billing.Precheck(ctx, accountID); err != nil {
-		if errors.Is(err, billing.ErrInsufficientCredits) {
-			s.Metrics.IncRejected(string(kind))
-		}
+	if err := s.precheck(ctx, accountID, kind); err != nil {
 		return billing.Receipt{}, err
 	}
 
@@ -29,41 +26,72 @@ func (s *Server) runInference(ctx context.Context, accountID int64, kind encode.
 	defer cancel()
 
 	start := time.Now()
-	usage, err := s.withInferSlot(inferCtx, kind, fn)
-	s.Metrics.ObserveInference(string(kind), s.Encoder.Info().Backend, inferOutcome(err), time.Since(start))
+	observe := func(err error) {
+		s.Metrics.ObserveInference(string(kind), s.Encoder.Info().Backend, inferOutcome(err), time.Since(start))
+	}
+	release, err := s.acquireInferSlot(inferCtx, kind)
 	if err != nil {
+		observe(err)
+		return billing.Receipt{}, err
+	}
+	// held until the charge is booked, so an account overdraws by the calls that run at once and no more
+	defer release()
+
+	// again: a burst of parallel calls all passed the first check on the same balance
+	if err := s.precheck(ctx, accountID, kind); err != nil {
+		return billing.Receipt{}, err
+	}
+	usage, err := fn(inferCtx)
+	observe(err)
+	if err != nil {
+		if errors.Is(err, context.Canceled) && usage.InputTokens > 0 {
+			_, _ = s.charge(ctx, accountID, kind, usage) // hanging up does not make the finished part free
+		}
 		return billing.Receipt{}, err
 	}
 	s.Metrics.ObserveBatch(string(kind), texts, usage.InputTokens)
 
-	// charge even if the client disconnected
-	chargeCtx, cancelCharge := context.WithTimeout(context.WithoutCancel(ctx), chargeTimeout)
-	defer cancelCharge()
+	receipt, err := s.charge(ctx, accountID, kind, usage)
+	if err != nil {
+		return billing.Receipt{}, nil // result still goes out, a 500 would just make them redo the compute
+	}
+	return receipt, nil
+}
+
+func (s *Server) precheck(ctx context.Context, accountID int64, kind encode.Kind) error {
+	err := s.Billing.Precheck(ctx, accountID)
+	if errors.Is(err, billing.ErrInsufficientCredits) {
+		s.Metrics.IncRejected(string(kind))
+	}
+	return err
+}
+
+// charge books the usage even if the client disconnected
+func (s *Server) charge(ctx context.Context, accountID int64, kind encode.Kind, usage encode.Usage) (billing.Receipt, error) {
+	chargeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chargeTimeout)
+	defer cancel()
 	receipt, err := s.Billing.Charge(chargeCtx, accountID, kind, s.Encoder.Info(), usage)
 	if err != nil {
-		// result still goes out, a 500 would just make them redo the compute
 		s.Metrics.IncChargeFailure(string(kind))
 		s.Log.Error("charging failed, usage not booked", "error", err, "account_id", accountID, "kind", kind, "input_tokens", usage.InputTokens)
-		return billing.Receipt{}, nil
+		return billing.Receipt{}, err
 	}
 	s.Metrics.AddCharged(string(kind), receipt.CostMicrocredits)
 	return receipt, nil
 }
 
-func (s *Server) withInferSlot(ctx context.Context, kind encode.Kind, fn func(ctx context.Context) (encode.Usage, error)) (encode.Usage, error) {
+func (s *Server) acquireInferSlot(ctx context.Context, kind encode.Kind) (release func(), err error) {
 	wait := time.Now()
+	defer func() { s.Metrics.ObserveQueueWait(string(kind), time.Since(wait)) }()
 	select {
 	case s.inferSem <- struct{}{}:
-		s.Metrics.ObserveQueueWait(string(kind), time.Since(wait))
 		s.Metrics.InferInflight(1)
-		defer func() {
+		return func() {
 			<-s.inferSem
 			s.Metrics.InferInflight(-1)
-		}()
-		return fn(ctx)
+		}, nil
 	case <-ctx.Done():
-		s.Metrics.ObserveQueueWait(string(kind), time.Since(wait))
-		return encode.Usage{}, ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 
@@ -81,7 +109,7 @@ func inferOutcome(err error) string {
 func (s *Server) writeInferError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, context.Canceled):
-		// client gone
+		w.WriteHeader(statusClientGone)
 	case errors.Is(err, billing.ErrInsufficientCredits):
 		s.writeError(w, http.StatusPaymentRequired, "insufficient credits")
 	case errors.Is(err, context.DeadlineExceeded):

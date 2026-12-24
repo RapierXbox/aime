@@ -4,6 +4,7 @@ package billing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"time"
@@ -149,10 +150,18 @@ func (l *Ledger) BillStorage(ctx context.Context, now time.Time, log *slog.Logge
 	if err != nil {
 		return rep, err
 	}
+	var failed error // one bad account must not keep the ones behind it from being billed
 	for _, id := range due {
 		cost, err := l.store.SettleStorage(ctx, id, l.pricing, now)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // deleted since the list was made
+		}
+		if ctx.Err() != nil {
+			return rep, ctx.Err()
+		}
 		if err != nil {
-			return rep, err
+			failed = errors.Join(failed, fmt.Errorf("account %d: %w", id, err))
+			continue
 		}
 		rep.Accounts++
 		rep.Microcredits += cost
@@ -160,5 +169,5 @@ func (l *Ledger) BillStorage(ctx context.Context, now time.Time, log *slog.Logge
 			log.Info("storage billed", "account_id", id, "cost_microcredits", cost)
 		}
 	}
-	return rep, nil
+	return rep, failed
 }
