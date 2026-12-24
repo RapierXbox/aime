@@ -18,7 +18,7 @@ use super::{
     AimeAccount, AimeAuth, AimeDevice, AimeError, AimeUsage, EnrollmentToken, LogOutResult,
     LoginMethod,
 };
-use crate::AppError;
+use crate::{search::Embeddings, AppError};
 
 type Result<T> = std::result::Result<T, AimeError>;
 
@@ -271,6 +271,37 @@ impl AimeClient {
         self.authed(Method::DELETE, "/v1/account", Some(body))
             .await?;
         self.forget_device(false)
+    }
+
+    /// One vector per text. The server takes up to 64 texts with 8192 characters each.
+    pub async fn embed(&self, texts: &[String]) -> Result<Embeddings> {
+        let body = json!({ "texts": texts });
+        let response = self.authed(Method::POST, "/v1/embed", Some(body)).await?;
+        let embeddings: Embeddings = json(response).await?;
+        let dim = embeddings.dim as usize;
+        if embeddings.vectors.len() != texts.len()
+            || embeddings.vectors.iter().any(|it| it.len() != dim)
+        {
+            return Err(AimeError::BadResponse);
+        }
+        Ok(embeddings)
+    }
+
+    /// Positions in `docs`, the one that fits `query` best first. Same limits as `embed`.
+    pub async fn rerank(&self, query: &str, docs: &[String]) -> Result<Vec<usize>> {
+        #[derive(Deserialize)]
+        struct Reranked {
+            results: Vec<Hit>,
+        }
+        #[derive(Deserialize)]
+        struct Hit {
+            index: usize,
+        }
+
+        let body = json!({ "query": query, "docs": docs });
+        let response = self.authed(Method::POST, "/v1/rerank", Some(body)).await?;
+        let reranked: Reranked = json(response).await?;
+        Ok(reranked.results.into_iter().map(|it| it.index).collect())
     }
 
     /// Runs a request with the current session and once more with a new one if the server refuses

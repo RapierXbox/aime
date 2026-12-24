@@ -4,7 +4,7 @@
 //! and the session token never leave this process. The app works without an aime account, only the
 //! features that need the backend are missing then.
 
-use log::{info, warn};
+use log::{error, info, warn};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
@@ -16,7 +16,7 @@ use crate::{secret_store, AppError};
 use client::{AimeClient, DeviceStore};
 
 mod api;
-mod client;
+pub mod client;
 mod device_key;
 #[cfg(test)]
 mod tests;
@@ -64,10 +64,23 @@ pub enum AimeError {
     BadResponse,
     #[error("could not access the keyring")]
     Keyring,
+    #[error("no credits left")]
+    OutOfCredits,
+    #[error("the search is turned off")]
+    SearchOff,
+    #[error("could not access the local database")]
+    Database,
+}
+
+impl From<sqlx::Error> for AimeError {
+    fn from(e: sqlx::Error) -> Self {
+        error!("local database: {e}");
+        Self::Database
+    }
 }
 
 /// Login state of this device, also sent as an event whenever it changes
-#[derive(Debug, Clone, PartialEq, Serialize, Type, Event)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
 #[serde(tag = "status")]
 pub enum AimeAuth {
     LoggedOut {
