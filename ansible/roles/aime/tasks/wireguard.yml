@@ -3,6 +3,7 @@
     name: [wireguard, wireguard-tools]
     state: present
     update_cache: true
+    cache_valid_time: 3600
 
 - name: Ensure /etc/wireguard exists
   ansible.builtin.file:
@@ -24,18 +25,18 @@
 - name: Read private key
   ansible.builtin.slurp:
     src: /etc/wireguard/privatekey
-  register: wg_privkey
+  register: aime_wg_privkey
   no_log: true
 
 # reads the key from the file so it never shows up in a command line or log
 - name: Derive this hosts public key
   ansible.builtin.shell: wg pubkey < /etc/wireguard/privatekey
-  register: wg_pubkey
+  register: aime_wg_pubkey
   changed_when: false
 
 - name: Show public key (register this peer on the hub)
   ansible.builtin.debug:
-    msg: "PublicKey={{ wg_pubkey.stdout }} AllowedIPs={{ aime.wg.address }}/32"
+    msg: "PublicKey={{ aime_wg_pubkey.stdout }} AllowedIPs={{ aime.wg.address }}/32"
 
 - name: Render wg0.conf
   ansible.builtin.template:
@@ -43,12 +44,13 @@
     dest: /etc/wireguard/wg0.conf
     mode: "0600"
   vars:
-    server_private_key: "{{ wg_privkey.content | b64decode | trim }}"
+    server_private_key: "{{ aime_wg_privkey.content | b64decode | trim }}"
   no_log: true
-  notify: aime.wireguard.restart
+  register: aime_wg_conf
 
+# not a handler, those run last and compose already needs the ip of the new config
 - name: Enable and start the tunnel
   ansible.builtin.systemd:
     name: wg-quick@wg0
     enabled: true
-    state: started
+    state: "{{ 'restarted' if aime_wg_conf is changed else 'started' }}"

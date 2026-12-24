@@ -5,6 +5,9 @@ on:
     branches:
       - dev
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy
   cancel-in-progress: false
@@ -14,54 +17,69 @@ jobs:
     name: Deploy (int)
     runs-on: ubuntu-latest
     environment: int
+    timeout-minutes: 120 # the server builds the images itself, the first time takes long
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Task
-        uses: arduino/setup-task@v2
+        uses: arduino/setup-task@v3
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install Ansible
-        run: |
-          pip install --upgrade pip
-          pip install ansible
-
-      - name: Install Ansible collections
-        run: task deps:ansible
-
+      # secrets go in through env, inside the script text the shell would expand $ and backticks
       - name: Configure Wireguard VPN
+        env:
+          WG_CONFIG: ${{ secrets.WG_CONFIG }}
         run: |
-          sudo apt-get update && sudo apt-get install -y wireguard-tools
-          echo "${{ secrets.WG_CONFIG }}" | sudo tee /etc/wireguard/wg0.conf >/dev/null
-          sudo chmod 600 /etc/wireguard/wg0.conf
-          sudo wg-quick up wg0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wireguard-tools
+          .github/scripts/wireguard-up.sh 172.16.67.3 9999
 
       - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
         run: |
+          umask 077
           mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/ci_key
-          chmod 600 ~/.ssh/ci_key
-          cat >> ~/.ssh/config << 'EOF'
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/ci_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config << 'EOF'
+          # HostKeyAlias: known_hosts is looked up by name, not by ip and port
           Host slowpi
             HostName 172.16.67.3
             Port 9999
-            User deploy
-            IdentityFile ~/.ssh/ci_key
-            StrictHostKeyChecking no
+            HostKeyAlias slowpi
 
           Host ben-server
             HostName 172.16.67.67
             Port 6677
+            HostKeyAlias ben-server
+
+          Host *
             User deploy
             IdentityFile ~/.ssh/ci_key
-
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
           EOF
-          chmod 600 ~/.ssh/config
+          ssh-keygen -F slowpi > /dev/null || {
+            echo "::error title=Unknown host key::The variable SSH_KNOWN_HOSTS has no entry for slowpi. Add 'slowpi ' plus the content of /etc/ssh/ssh_host_ed25519_key.pub on the server."
+            exit 1
+          }
+
+      - name: Install Ansible
+        run: pip install --quiet -r ansible/requirements.txt
+
+      - name: Install Ansible collections
+        run: task deps:ansible
 
       - name: Write vault password
-        run: echo "${{ secrets.ANSIBLE_VAULT_PASS }}" > ansible/.vault-pass
+        env:
+          ANSIBLE_VAULT_PASS: ${{ secrets.ANSIBLE_VAULT_PASS }}
+        run: |
+          umask 077
+          printf '%s\n' "$ANSIBLE_VAULT_PASS" > ansible/.vault-pass
 
       - name: Deploy
         run: task deploy:int
