@@ -9,6 +9,8 @@ import { Progress as ProgressBar } from "radix-ui";
 import { useQuery } from "@tanstack/react-query";
 import { qk } from "@/lib/queryKeys";
 import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
+import AimeGate from "./AimeGate";
+import AimeProfile from "./AimeProfile";
 
 const syncBtnText = {
   idle: "Sync",
@@ -79,28 +81,12 @@ const AccountSettings: React.FC = () => {
       }),
   });
 
-  const user = {
-    name: "John Doe",
-    email: "john.doe@example.com",
-  };
-
   return (
     <section className="flex flex-col gap-2 w-full">
       <span className="text-2xl font-heading">Account</span>
-      <div className="flex ">
-        <div
-          id="user-avatar"
-          className="h-16 w-16 rounded-full bg-muted
-                 text-muted-foreground flex items-center justify-center
-                 outline outline-border text-2xl"
-        >
-          {user.name.substring(0, 2).toLocaleUpperCase()}
-        </div>
-        <div className="flex flex-col ml-4 gap-1">
-          <span className="font-medium">{user.name}</span>
-          <span className="text-sm text-muted-foreground">{user.email}</span>
-        </div>
-      </div>
+      <AimeGate>
+        <AimeProfile />
+      </AimeGate>
       <span className="text-xl font-heading">E-Mail Accounts</span>
       <div className="flex flex-col">
         <div id="" className="flex flex-row py-3">
