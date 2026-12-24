@@ -29,6 +29,18 @@ run *task* to see all commands
 run *task setup* to setup everything
 
 
+### Deploy
+a push to `dev` deploys to the int server, see `.github/workflows/deploy.yml`. the server builds the images itself. prod is switched off in the Taskfile for now.
+
+needed in the github settings under actions:
+- secret `WG_CONFIG`: the whole wg-quick config of the ci peer with its line breaks, including `Address` and `AllowedIPs`
+- secret `SSH_PRIVATE_KEY`: key of the user deploy on the server
+- secret `ANSIBLE_VAULT_PASS`: password of `ansible/inventory/group_vars/all/vault.yml`
+- variable `SSH_KNOWN_HOSTS`: host key of the server. to set it: `gh variable set SSH_KNOWN_HOSTS --body "slowpi $(ssh slowpi cat /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f1,2)"`
+
+the server needs a 64 bit debian or ubuntu, ssh for the user deploy and sudo without password.
+`task deploy:int` does the same from your machine. it uses your ssh config for the host slowpi and your vault password in `ansible/.vault-pass`, and checks the host key against your own known_hosts.
+
 ### Auth
 the auth conists of two main parts, both of which are pq.
 #### master backup key

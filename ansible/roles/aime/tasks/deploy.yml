@@ -1,7 +1,25 @@
+# without these the stack would come up with the dev passwords or fail late in a build
+- name: Check the settings of this host
+  ansible.builtin.assert:
+    that:
+      - aime.postgres.password | default('', true) | length > 0
+      - aime.grafana.admin_password | default('', true) | length > 0
+      - aime.wg.address | default('', true) | length > 0
+      # .env cannot quote it, compose would print the value in its error
+      - not (aime.postgres.password | string).endswith('\\')
+      - not (aime.grafana.admin_password | string).endswith('\\')
+      - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+    fail_msg: >-
+      needs vault_postgres_password, vault_grafana_admin_password, aime_host.wg.address
+      and a 64 bit x86 or arm host (this one is {{ ansible_facts['architecture'] }}).
+      passwords must not end in a backslash
+
 - name: Ensure app directory exists
   ansible.builtin.file:
     path: "{{ aime.app_dir }}"
     state: directory
+    owner: root
+    group: root
     mode: "0755"
 
 - name: Checkout / update repo
@@ -9,46 +27,75 @@
     repo: "{{ aime.repo.url }}"
     dest: "{{ aime.app_dir }}"
     version: "{{ aime.repo.version }}"
-    accept_hostkey: true
     force: true
 
-- name: Render the env file
-  ansible.builtin.template:
-    src: opt/aime/.env.j2
-    dest: "{{ aime.app_dir }}/.env"
-    mode: "0600"
-
-- name: Create Dirs
+# not in git, the Caddyfile is the only thing in there
+- name: Ensure caddy config directory exists
   ansible.builtin.file:
-    path: /opt/aime/deploy/caddy
+    path: "{{ aime.app_dir }}/deploy/caddy"
     state: directory
-    owner: deploy
-    mode: '0644'
+    owner: root
+    group: root
+    mode: "0755"
 
 - name: Render the caddyfile
   ansible.builtin.template:
     src: opt/aime/deploy/caddy/Caddyfile.j2
     dest: "{{ aime.app_dir }}/deploy/caddy/Caddyfile"
+    owner: root
+    group: root
     mode: "0644"
 
 - name: Create model dirs
   ansible.builtin.file:
     path: "{{ aime.app_dir }}/models/{{ item }}"
     state: directory
+    owner: root
+    group: root
     mode: "0755"
   loop: [embed, rerank]
 
-# get_url skips files that already exist; delete them on the host to change models
+# pinned by commit and hash. a file that already matches is not downloaded again,
+# to change a model bump repo, rev and sha256 in aime_defaults
 - name: Download models
   ansible.builtin.get_url:
-    url: "https://huggingface.co/Xenova/{{ item.repo }}/resolve/main/{{ item.file }}"
+    url: "https://huggingface.co/{{ item.repo }}/resolve/{{ item.rev }}/{{ item.file }}"
     dest: "{{ aime.app_dir }}/models/{{ item.dir }}/{{ item.file | basename }}"
+    checksum: "sha256:{{ item.sha256 }}"
+    owner: root
+    group: root
     mode: "0644"
+    timeout: 60
+  loop: "{{ aime.models }}"
+  loop_control:
+    label: "{{ item.repo }}/{{ item.file }}"
+  register: aime_model_files
+  until: aime_model_files is succeeded
+  retries: 3
+  delay: 10
+
+- name: Hash the mounted config files
+  ansible.builtin.stat:
+    path: "{{ aime.app_dir }}/{{ item }}"
+    checksum_algorithm: sha256
   loop:
-    - { dir: embed, repo: bge-small-en-v1.5, file: onnx/model.onnx }
-    - { dir: embed, repo: bge-small-en-v1.5, file: tokenizer.json }
-    - { dir: rerank, repo: ms-marco-MiniLM-L-6-v2, file: onnx/model.onnx }
-    - { dir: rerank, repo: ms-marco-MiniLM-L-6-v2, file: tokenizer.json }
+    - deploy/caddy/Caddyfile
+    - deploy/prometheus/prometheus.yml
+    - deploy/grafana/provisioning/datasources/datasource.yml
+  register: aime_config_files
+
+- name: Render the env file
+  ansible.builtin.template:
+    src: opt/aime/.env.j2
+    dest: "{{ aime.app_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  diff: false # has the passwords
+  vars:
+    aime_config_hash: >-
+      {{ ((aime_config_files.results | map(attribute='stat.checksum') | list)
+      + (aime.models | map(attribute='sha256') | list)) | join | hash('sha256') }}
 
 - name: Start the stack
   community.docker.docker_compose_v2:
@@ -61,11 +108,23 @@
     profiles: [edge, monitoring]
     build: always
     state: present
+    wait: true
+    wait_timeout: 600
 
-# remove dangling images and unused build cache left by the build above
-- name: Remove build artifacts not needed after build
+- name: Check that the app answers on the wireguard ip
+  ansible.builtin.uri:
+    url: "http://{{ aime.wg.address }}{{ item }}"
+  loop: [/healthz, /readyz, /]
+  register: aime_edge_check
+  until: aime_edge_check is succeeded
+  retries: 10
+  delay: 3
+
+# the recent build cache stays, without it every deploy compiles everything again
+- name: Remove old images and build cache
   ansible.builtin.command: "{{ item }}"
   loop:
     - docker image prune -f
-    - docker builder prune -f
-  changed_when: true
+    - docker builder prune -f --filter until=168h
+  register: aime_prune
+  changed_when: aime_prune.stdout is not search('Total( reclaimed space)?:\s*0B')

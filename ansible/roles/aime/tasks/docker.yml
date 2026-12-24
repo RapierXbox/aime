@@ -3,6 +3,7 @@
     name: [ca-certificates, curl, gnupg, git, python3-debian]
     state: present
     update_cache: true
+    cache_valid_time: 3600
 
 # ponytail: old one-line source from apt_repository; apt rejects it next to docker.sources (conflicting Signed-By)
 - name: Remove legacy docker.list
@@ -14,11 +15,12 @@
   ansible.builtin.deb822_repository:
     name: docker
     types: deb
-    uris: "https://download.docker.com/linux/{{ ansible_distribution | lower }}"
-    suites: "{{ ansible_distribution_release }}"
+    uris: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}"
+    suites: "{{ ansible_facts['distribution_release'] }}"
     components: stable
-    signed_by: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    signed_by: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
     state: present
+  register: aime_docker_repo
 
 - name: Install docker engine and compose plugin
   ansible.builtin.apt:
@@ -30,6 +32,15 @@
       - docker-compose-plugin
     state: present
     update_cache: true
+    cache_valid_time: "{{ 0 if aime_docker_repo is changed else 3600 }}"
+
+# the stack publishes on the wireguard ip. after a reboot docker is often up before the
+# tunnel and a failed bind is never retried, so allow binding to an ip that is not there yet
+- name: Allow publishing on the wireguard ip before the tunnel is up
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_nonlocal_bind
+    value: "1"
+    sysctl_file: /etc/sysctl.d/60-aime.conf
 
 - name: Ensure docker is running and enabled
   ansible.builtin.service:
