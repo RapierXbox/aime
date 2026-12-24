@@ -313,6 +313,31 @@ fn router(backend: Shared) -> Router {
                 },
             ),
         )
+        .route(
+            "/v1/embed",
+            post(
+                async |State(b): State<Shared>, headers: HeaderMap, Json(req): Json<Value>| -> Answer {
+                    b.lock().unwrap().session_device(&headers)?;
+                    let texts = req["texts"].as_array().unwrap();
+                    // forgets one when asked for too many
+                    let vectors: Vec<_> = texts.iter().take(2).map(|_| [0.6, 0.8]).collect();
+                    let usage = json!({ "input_tokens": 1, "cost_microcredits": 20, "balance_microcredits": 5 });
+                    Ok(Json(json!({ "model": "bge", "dim": 2, "vectors": vectors, "usage": usage }))
+                        .into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/rerank",
+            post(
+                async |State(b): State<Shared>, headers: HeaderMap, Json(req): Json<Value>| -> Answer {
+                    b.lock().unwrap().session_device(&headers)?;
+                    assert_eq!(req["query"], "invoice");
+                    let results = json!([{ "index": 1, "score": 3.5 }, { "index": 0, "score": -2 }]);
+                    Ok(Json(json!({ "model": "minilm", "results": results })).into_response())
+                },
+            ),
+        )
         .layer(middleware::from_fn_with_state(backend.clone(), fail_next))
         .with_state(backend)
 }
@@ -652,6 +677,34 @@ async fn deleting_the_account_needs_the_password() {
 }
 
 #[tokio::test]
+async fn texts_are_embedded_and_reranked() {
+    let server = Server::start().await;
+    let client = client(&server.url, &MemoryStore::default());
+    let texts = ["a", "b", "c"].map(str::to_owned);
+    assert_eq!(
+        client.embed(&texts).await.unwrap_err(),
+        AimeError::LoggedOut
+    );
+    client.log_in(password_login(), "laptop").await.unwrap();
+
+    let embeddings = client.embed(&texts[..2]).await.unwrap();
+    assert_eq!((embeddings.model.as_str(), embeddings.dim), ("bge", 2));
+    assert_eq!(embeddings.vectors, [[0.6, 0.8], [0.6, 0.8]]);
+    // a missing vector would shift all others to the wrong mail
+    assert_eq!(
+        client.embed(&texts).await.unwrap_err(),
+        AimeError::BadResponse
+    );
+    assert_eq!(client.rerank("invoice", &texts[..2]).await, Ok(vec![1, 0]));
+
+    server.backend.lock().unwrap().fail_next = Some((StatusCode::PAYMENT_REQUIRED, None));
+    assert_eq!(
+        client.embed(&texts[..2]).await.unwrap_err(),
+        AimeError::OutOfCredits
+    );
+}
+
+#[tokio::test]
 async fn a_key_that_cannot_be_saved_leaves_no_device_behind() {
     let server = Server::start().await;
     let store = MemoryStore {
@@ -695,6 +748,13 @@ async fn end_to_end_with_a_real_backend() {
     let laptop = client(&url, &store);
     assert_eq!(laptop.account().await.unwrap().email, email);
     assert_eq!(laptop.usage(30).await.unwrap().total.calls, 0);
+
+    let texts = ["your invoice is due", "nice weather today"].map(str::to_owned);
+    let embeddings = laptop.embed(&texts).await.unwrap();
+    assert_eq!(embeddings.vectors.len(), 2);
+    let order = laptop.rerank("invoice due", &texts).await.unwrap();
+    assert_eq!(order, [0, 1]);
+    assert_eq!(laptop.usage(30).await.unwrap().total.calls, 2);
 
     let token = laptop
         .create_enrollment_token(PASSWORD)

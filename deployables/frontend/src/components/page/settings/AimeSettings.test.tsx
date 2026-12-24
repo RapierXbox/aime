@@ -24,7 +24,10 @@ vi.mock("@/bindings", () => ({
     aimeChangePassword: vi.fn(),
     aimeDeleteAccount: vi.fn(),
   },
-  events: { aimeAuth: { listen: vi.fn(async () => () => {}) } },
+  events: {
+    aimeAuth: { listen: vi.fn(async () => () => {}) },
+    searchIndex: { listen: vi.fn(async () => () => {}) },
+  },
 }));
 
 const PASSWORD = "correct horse battery staple";
