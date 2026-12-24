@@ -132,7 +132,11 @@ fn clean_line(line: &str) -> String {
     let visible: String = line.chars().filter(|&c| !is_invisible(c)).collect();
     visible
         .split_whitespace()
-        .filter(|word| !word.contains("://") && !word.contains("www.") && !(word.len() > MAX_WORD && word.is_ascii()))
+        .filter(|word| {
+            !word.contains("://")
+                && !word.contains("www.")
+                && !(word.len() > MAX_WORD && word.is_ascii())
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
