@@ -128,10 +128,12 @@ export default function DraftComposer({
       aria-label="Email composer"
       // capture, so the editor does not add a line first
       onKeyDownCapture={(e) => {
-        if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.repeat) return;
+        if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+        // the link field sits in the toolbar, Enter there adds the link first
+        if ((e.target as Element).closest('[role="toolbar"]')) return;
         e.preventDefault();
         e.stopPropagation();
-        if (!locked && !conflict) send();
+        if (!e.repeat && !locked && !conflict) send();
       }}
     >
       <header className="p-3 border-b border-border flex items-center gap-2 flex-wrap">

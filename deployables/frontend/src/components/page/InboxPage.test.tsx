@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands, type Message } from "@/bindings";
 import { useNavigationStore } from "@/lib/NavigationStore";
@@ -32,12 +32,15 @@ const page = (messages: Message[]) => ({
 // generous, the first render is slow on a busy machine
 configure({ asyncUtilTimeout: 4000 });
 
-const show = () =>
+const show = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <InboxPage accountId="1" inboxId="INBOX" />
     </QueryClientProvider>,
   );
+  return client;
+};
 
 const open = () => {
   const panel = useNavigationStore.getState().rightPanel;
@@ -65,6 +68,19 @@ describe("InboxPage", () => {
     show();
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await screen.findByText("first");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reloads the list on retry after a refresh failed", async () => {
+    vi.mocked(commands.listMessages)
+      .mockResolvedValueOnce(page([message("first")]))
+      .mockResolvedValueOnce({ status: "error", error: "EmailNetworkError" })
+      .mockResolvedValue(page([message("second"), message("first")]));
+    const client = show();
+    await screen.findByText("first");
+    await act(() => client.invalidateQueries());
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText("second");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

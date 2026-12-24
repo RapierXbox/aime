@@ -96,7 +96,7 @@ const InboxPage: React.FC<{
           pending={q.isPending || isFetchingNextPage}
           failed={q.isError}
           empty={q.isSuccess && messages.length === 0}
-          onRetry={() => void (q.data ? fetchNextPage() : q.refetch())}
+          onRetry={() => void (q.isFetchNextPageError ? fetchNextPage() : q.refetch())}
         />
         <div ref={sentinel} />
       </div>

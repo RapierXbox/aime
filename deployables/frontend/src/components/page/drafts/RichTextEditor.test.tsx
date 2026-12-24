@@ -78,6 +78,7 @@ describe("RichTextEditor", () => {
   it.each([
     ["example.com/a", "https://example.com/a"],
     ["bob@example.com", "mailto:bob@example.com"],
+    ["example.com:8080/a", "https://example.com:8080/a"],
   ])("links %s typed without a scheme", async (typed, href) => {
     const onChange = vi.fn();
     render(

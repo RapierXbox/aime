@@ -39,14 +39,19 @@ vi.mock("./RichTextEditor", () => ({
     readOnly: boolean;
     onChange: (c: { body_html: string; body_text: string }) => void;
   }) => (
-    <textarea
-      aria-label="Message body"
-      defaultValue={initialHtml}
-      disabled={readOnly}
-      onChange={(e) =>
-        onChange({ body_html: e.target.value, body_text: e.target.value })
-      }
-    />
+    <>
+      <div role="toolbar">
+        <input aria-label="Link URL" />
+      </div>
+      <textarea
+        aria-label="Message body"
+        defaultValue={initialHtml}
+        disabled={readOnly}
+        onChange={(e) =>
+          onChange({ body_html: e.target.value, body_text: e.target.value })
+        }
+      />
+    </>
   ),
 }));
 const draft = (status: Draft["status"]): Draft => ({
@@ -160,6 +165,12 @@ describe("composer", () => {
     expect(commands.sendDraft).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByLabelText("Subject"), { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(commands.sendDraft).toHaveBeenCalledTimes(1));
+  });
+  it("leaves Ctrl+Enter in the link field to the link", () => {
+    show(draft("Local"));
+    // not prevented, so the field still gets the key
+    expect(fireEvent.keyDown(screen.getByLabelText("Link URL"), { key: "Enter", ctrlKey: true })).toBe(true);
+    expect(commands.sendDraft).not.toHaveBeenCalled();
   });
   it("does not send a locked draft with Ctrl+Enter", () => {
     show(draft("Unsupported"));

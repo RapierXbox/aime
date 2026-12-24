@@ -117,7 +117,8 @@ const PLUGINS = [
 
 // "example.com" is what people type, but without a scheme no link is made
 function withScheme(url: string) {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+  // no dot in the scheme, so "example.com:8080" still gets https
+  if (/^[a-z][a-z0-9+-]*:/i.test(url)) return url;
   return /^[^\s/@]+@[^\s/@]+$/.test(url) ? `mailto:${url}` : `https://${url}`;
 }
 
