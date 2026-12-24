@@ -11,13 +11,24 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
-import { useAuthStore, type AimeUser } from "@/lib/AuthStore";
+import { useAuthStore } from "@/lib/AuthStore";
 import { LogOutIcon, Settings } from "lucide-react";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { Button } from "./ui/button";
 
 export function SidebarUser() {
-  const aimeAccount: AimeUser | null = useAuthStore((state) => state.account);
+  const status = useAuthStore((state) => state.status);
+  const email = useAuthStore((state) => state.email);
+  const logOut = useAuthStore((state) => state.logOut);
+
+  const loggedIn = status === "loggedIn";
+  const initials = loggedIn ? (email ?? "ai").substring(0, 2) : "!";
+  const title = {
+    loading: "",
+    loggedOut: "Logged Out",
+    unavailable: "Login not available",
+    loggedIn: email ?? "aime account",
+  }[status];
 
   const openSettings = useNavigationStore((state) => state.openSettings);
 
@@ -32,15 +43,17 @@ export function SidebarUser() {
               w-full m-0 hover:bg-border transition"
             >
               <div className="h-8 w-8 rounded-full text-center flex bg-muted items-center justify-center outline-border outline text-foreground">
-                {aimeAccount ? aimeAccount?.name.substring(0, 2) : "!"}
+                {initials}
               </div>
               <div className="grid flex-1 text-left text-sm leading-tight">
                 <span className="truncate font-medium text-foreground">
-                  {aimeAccount?.name ?? "Logged Out"}
+                  {title}
                 </span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {aimeAccount?.email ?? "Log in to use aime"}
-                </span>
+                {status === "loggedOut" && (
+                  <span className="truncate text-xs text-muted-foreground">
+                    Log in to use aime
+                  </span>
+                )}
               </div>
             </SidebarMenuButton>
           </DropdownMenuTrigger>
@@ -63,13 +76,10 @@ export function SidebarUser() {
                   className="h-8 w-8 rounded-full text-center flex bg-muted
                   items-center justify-center outline outline-border"
                 >
-                  {aimeAccount ? aimeAccount?.name.substring(0, 2) : "!"}
+                  {initials}
                 </div>
                 <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-medium">
-                    {aimeAccount?.name ?? "Logged Out"}
-                  </span>
-                  <span className="truncate text-xs">{aimeAccount?.email}</span>
+                  <span className="truncate font-medium">{title}</span>
                 </div>
               </Button>
             </DropdownMenuLabel>
@@ -82,10 +92,15 @@ export function SidebarUser() {
               <Settings />
               Settings
             </DropdownMenuItem>
-            {!!aimeAccount && (
+            {loggedIn && (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => {
+                    // the store keeps the reason as a notice
+                    logOut().catch(() => {});
+                  }}
+                >
                   <LogOutIcon />
                   Log out
                 </DropdownMenuItem>

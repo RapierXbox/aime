@@ -7,4 +7,8 @@ export const qk = {
     ["inbox", accountId, inboxId] as const,
   message: (accountId: string, msgId: string) =>
     ["message", accountId, msgId] as const,
+  aime: ["aime"] as const,
+  aimeAccount: ["aime", "account"] as const,
+  aimeUsage: ["aime", "usage"] as const,
+  aimeDevices: ["aime", "devices"] as const,
 } as const;
