@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "devtools",
+  "description": "for the dev window, which only exists with tauri.devtools.conf.json",
+  "windows": [
+    "devtools"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-destroy"
+  ]
+}

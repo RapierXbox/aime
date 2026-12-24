@@ -115,7 +115,11 @@ export const useSyncStore = create<SyncStore>()((set, get) => ({
 
         // errors stay visible until the next sync
         if (ok)
-          setTimeout(() => set_({ status: "idle", progress: null }), 5000);
+          setTimeout(() => {
+            // the next sync may already be running
+            if (get().byAccount[accountId]?.status === "ok")
+              set_({ status: "idle", progress: null });
+          }, 5000);
       },
     );
   },

@@ -6,11 +6,10 @@ use std::time::Duration;
 use google_gmail1::common::{Delegate, MethodInfo, Response, Retry};
 use google_gmail1::hyper_util::client::legacy::Error as HttpError;
 use log::warn;
-use tauri::ipc::Channel;
 use tokio::time::Instant;
 
 use super::GmailApiError;
-use crate::{Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, ProgressReporter};
 
 /// Quota units of a request, by the method id the generated client passes to [`Delegate::begin`].
 /// The id doesn't tell the format, so every get is assumed to be `format=full`.
@@ -39,6 +38,7 @@ pub(super) struct Quota {
     turn: tokio::sync::Mutex<()>,
     /// when all units spent so far are paid off; may run ahead of now by `BURST`
     paid_off: Mutex<Instant>,
+    per_unit: Duration,
 }
 
 impl Quota {
@@ -50,12 +50,21 @@ impl Quota {
         Self {
             turn: tokio::sync::Mutex::new(()),
             paid_off: Mutex::new(Instant::now()),
+            per_unit: Self::PER_UNIT,
+        }
+    }
+
+    /// Requests cost nothing, but still slow down when throttled. For the mock.
+    pub fn unlimited() -> Self {
+        Self {
+            per_unit: Duration::ZERO,
+            ..Self::new()
         }
     }
 
     /// Waits until an idempotent request may start. Pass the result to `.delegate(&mut ..)`.
     /// `updates` tells the user when Gmail throttles us or the connection drops.
-    pub async fn retrying(&self, updates: Option<&Channel<Progress>>) -> Backoff<'_> {
+    pub async fn retrying(&self, updates: Option<&UpdateChannel>) -> Backoff<'_> {
         self.acquire().await;
         Backoff {
             quota: self,
@@ -95,13 +104,13 @@ impl Quota {
 
     fn charge(&self, units: u32) {
         let mut paid_off = self.paid_off.lock().unwrap();
-        *paid_off = (*paid_off).max(Instant::now()) + Self::PER_UNIT * units;
+        *paid_off = (*paid_off).max(Instant::now()) + self.per_unit * units;
     }
 
     /// Hold back new requests for `delay`, and pay for the `units` retried after it.
     fn pause(&self, delay: Duration, units: u32) {
         let mut paid_off = self.paid_off.lock().unwrap();
-        *paid_off = (*paid_off).max(Instant::now() + delay + Self::BURST) + Self::PER_UNIT * units;
+        *paid_off = (*paid_off).max(Instant::now() + delay + Self::BURST) + self.per_unit * units;
     }
 }
 
@@ -111,7 +120,7 @@ pub(super) struct Backoff<'a> {
     units: u32,
     retry: bool,
     attempt: u32,
-    updates: Option<Channel<Progress>>,
+    updates: Option<UpdateChannel>,
 }
 
 impl Backoff<'_> {

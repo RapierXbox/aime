@@ -1,12 +1,11 @@
 use futures::{StreamExt, TryStreamExt};
 use log::{error, info};
-use tauri::ipc::Channel;
 
 use crate::email::gmail::repo::MessageStream;
 use crate::email::repo::{
     AccountConfig, HistoryID, Label, MessageSkeleton, MissingField, NeedsCacheInvalidate,
 };
-use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError, InvalidateEvent, Progress, ProgressReporter};
 
 use super::{GmailApiError, GmailClient, GmailError};
 
@@ -22,7 +21,7 @@ impl GmailClient {
     /// Returns the frontend caches that need to be invalidated.
     pub async fn sync(
         &self,
-        update_channel: Channel<Progress>,
+        update_channel: UpdateChannel,
     ) -> Result<Vec<InvalidateEvent>, AppError> {
         update_channel.report(Progress::Update {
             completed: 0,
@@ -117,7 +116,7 @@ impl GmailClient {
     /// this function refetches the user's available labels and reports whether the frontend labels query must be invalidated
     pub(super) async fn sync_labels(
         &self,
-        updates: Option<&Channel<Progress>>,
+        updates: Option<&UpdateChannel>,
     ) -> Result<NeedsCacheInvalidate, AppError> {
         // list the labels from the gmail api
         let (_, res) = self
@@ -178,12 +177,29 @@ impl GmailClient {
         Ok(label_status)
     }
 
-    /// Failures of single messages are logged and skipped. Account-wide ones (offline,
-    /// rate limit, revoked access) stop the backfill, so the caller doesn't commit its cursor.
+    /// Downloads the messages as a job of its own, if there are any.
     async fn backfill_messages(
         &self,
         msgs: MessageStream<impl futures::Stream<Item = Result<MessageSkeleton, AppError>>>,
-        updates: Channel<Progress>,
+        updates: UpdateChannel,
+    ) -> Result<NeedsCacheInvalidate, AppError> {
+        if msgs.total == 0 {
+            return Ok(NeedsCacheInvalidate::No);
+        }
+        let title = format!("Load emails ({})", msgs.total);
+        updates
+            .run("backfill", title, |updates| {
+                self.fetch_messages(msgs, updates)
+            })
+            .await
+    }
+
+    /// Failures of single messages are logged and skipped. Account-wide ones (offline,
+    /// rate limit, revoked access) stop the backfill, so the caller doesn't commit its cursor.
+    async fn fetch_messages(
+        &self,
+        msgs: MessageStream<impl futures::Stream<Item = Result<MessageSkeleton, AppError>>>,
+        updates: UpdateChannel,
     ) -> Result<NeedsCacheInvalidate, AppError> {
         let MessageStream { stream, total } = msgs;
 

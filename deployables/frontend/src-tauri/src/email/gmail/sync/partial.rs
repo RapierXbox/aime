@@ -1,11 +1,10 @@
 use google_gmail1::api::{History, ListHistoryResponse};
 use google_gmail1::hyper;
 use log::{error, info, warn};
-use tauri::ipc::Channel;
 
 use crate::email::repo::HistoryID;
 use crate::email::repo::NeedsCacheInvalidate;
-use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError, InvalidateEvent, Progress, ProgressReporter};
 
 use super::GmailClient;
 
@@ -13,7 +12,7 @@ impl GmailClient {
     pub(super) async fn partial_sync(
         &self,
         start_history_id: u64,
-        updates: Channel<Progress>,
+        updates: UpdateChannel,
     ) -> Result<Vec<InvalidateEvent>, AppError> {
         // first invalidate the sync cursor to avoid failed syncs messing up data
         self.repo
@@ -117,7 +116,7 @@ impl GmailClient {
     async fn apply_partial_sync_history(
         &self,
         start_history_id: u64,
-        updates: Channel<Progress>,
+        updates: UpdateChannel,
         history: Vec<History>,
         history_id_new: u64,
         next_page_token: Option<String>,

@@ -2,10 +2,9 @@ use std::collections::HashSet;
 
 use google_gmail1::api::ListMessagesResponse;
 use log::{error, info, trace};
-use tauri::ipc::Channel;
 
 use crate::email::repo::{AccountConfig, HistoryID, MessageSkeleton, NeedsCacheInvalidate};
-use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError, InvalidateEvent, Progress, ProgressReporter};
 
 use super::{GmailApiError, GmailClient};
 
@@ -14,7 +13,7 @@ impl GmailClient {
     // todo: return u64
     pub async fn full_sync(
         &self,
-        updates: Channel<Progress>,
+        updates: UpdateChannel,
     ) -> Result<Vec<InvalidateEvent>, AppError> {
         // TODO: include spam/trash? decide: lazy sync inboxes?
 
@@ -82,7 +81,7 @@ impl GmailClient {
     /// returning the ids of every listed message
     async fn fetch_and_store_message_skeletons(
         &self,
-        progress: Channel<Progress>,
+        progress: UpdateChannel,
     ) -> Result<HashSet<String>, AppError> {
         // https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list
         // list the first 500 messages
@@ -143,7 +142,7 @@ impl GmailClient {
         &self,
         label: Option<&str>,
         page_token: Option<&str>,
-        updates: &Channel<Progress>,
+        updates: &UpdateChannel,
     ) -> Result<ListMessagesResponse, GmailApiError> {
         let mut backoff = self.quota.retrying(Some(updates)).await;
         let mut call = self
@@ -170,7 +169,7 @@ impl GmailClient {
     /// Changes made while this runs are picked up by the next partial sync.
     async fn refresh_cached_labels(
         &self,
-        updates: &Channel<Progress>,
+        updates: &UpdateChannel,
     ) -> Result<NeedsCacheInvalidate, AppError> {
         let labels = self.repo.label_ids().await?;
         let total = labels.len() as u64;
@@ -213,7 +212,7 @@ impl GmailClient {
     pub(super) async fn fetch_and_store_skeleton(
         &self,
         s: MessageSkeleton,
-        updates: &Channel<Progress>,
+        updates: &UpdateChannel,
     ) -> Result<(), AppError> {
         let (_, msg) = self
             .client
@@ -289,7 +288,7 @@ mod tests {
         ])
         .await;
         let client = GmailClient::new(1, db.clone(), "a@b.c".into(), gmail);
-        client.full_sync(Channel::new(|_| Ok(()))).await.unwrap();
+        client.full_sync(UpdateChannel::default()).await.unwrap();
 
         let labels: Vec<(String, String)> =
             sqlx::query_as("SELECT provider_msg_id, label_id FROM message_has_label ORDER BY 1, 2")

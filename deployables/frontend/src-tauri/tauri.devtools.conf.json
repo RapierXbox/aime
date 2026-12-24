@@ -1,0 +1,28 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "identifier": "com.aime-org.aime.devtools",
+  "app": {
+    "windows": [
+      {
+        "title": "aime",
+        "x": 20,
+        "y": 40,
+        "width": 1040,
+        "height": 880,
+        "resizable": true,
+        "fullscreen": false
+      },
+      {
+        "label": "devtools",
+        "title": "aime devtools",
+        "url": "devtools.html",
+        "x": 1070,
+        "y": 40,
+        "width": 420,
+        "height": 880,
+        "minWidth": 380,
+        "focus": false
+      }
+    ]
+  }
+}

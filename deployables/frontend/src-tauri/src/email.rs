@@ -30,6 +30,7 @@ use crate::{
         gmail::{auth::Auth, repo::ListMessages, GmailApiClient},
         repo::Message,
     },
+    jobs::UpdateChannel,
     AppError, DbPool, InvalidateEvent, Progress,
 };
 
@@ -107,6 +108,7 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
 
     let app_handle = app.handle();
     let accs = async_runtime::block_on(repo::get_accounts(&db))?;
+    let (mocked, accs): (Vec<_>, Vec<_>) = accs.into_iter().partition(gmail::mock::is_mock);
 
     // populate the email account map from the db
     let auth_clients = {
@@ -137,6 +139,10 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
     };
 
     let mut email_account_map = HashMap::from_iter(auth_clients);
+    for acc in mocked {
+        let client = gmail::mock::client(app_handle, db, gmail_http_client.clone(), &acc);
+        email_account_map.insert(acc.id, Arc::new(client));
+    }
 
     info!("{email_account_map:?}");
 
@@ -198,7 +204,11 @@ pub async fn dev_email_full_sync(
         .await
         .ok_or(AppError::AccountNotFound)?;
 
-    match client.full_sync(update_channel).await {
+    let title = format!("Full sync {}", client.email_addr());
+    let res = UpdateChannel::from(update_channel)
+        .run("sync", title, |updates| client.full_sync(updates))
+        .await;
+    match res {
         Ok(events) => emit_invalidations(&app, events),
         Err(e) => {
             emit_invalidations(&app, account_invalidations(account_id));
@@ -232,7 +242,10 @@ pub async fn email_sync(
         .await
         .ok_or(AppError::AccountNotFound)?;
 
-    let res = client.sync(update_channel).await;
+    let title = format!("Sync {}", client.email_addr());
+    let res = UpdateChannel::from(update_channel)
+        .run("sync", title, |updates| client.sync(updates))
+        .await;
     info!("email_sync res = {res:?}");
 
     match res {

@@ -20,6 +20,7 @@ use specta_typescript::Typescript;
 
 mod email;
 pub mod error;
+mod jobs;
 mod secret_store;
 
 pub use error::AppError;
@@ -71,6 +72,8 @@ fn command_builder() -> Builder<tauri::Wry> {
         // Then register them (separated by a comma)
         .commands(collect_commands![
             gmail::register_gmail_account,
+            gmail::mock::dev_set_mailbox,
+            jobs::list_jobs,
             email::email_list_accounts,
             email::dev_email_full_sync,
             email::email_sync,
@@ -87,7 +90,7 @@ fn command_builder() -> Builder<tauri::Wry> {
             email::drafts::resolve_send_attempt,
             email::drafts::open_gmail
         ])
-        .events(collect_events![InvalidateEvent])
+        .events(collect_events![InvalidateEvent, jobs::Job])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -135,6 +138,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 .build(),
         )?;
     }
+
+    jobs::init(app.handle());
 
     // --- db setup
     let sqlx_dir = app.path().app_data_dir()?.join("aime.sqlite");

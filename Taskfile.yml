@@ -122,6 +122,23 @@ tasks:
     dir: deployables/frontend
     cmds: [pnpm tauri dev]
 
+  dev:devtools:
+    desc: "like dev:frontend, plus the dev window (jobs, Gmail mock); uses its own local database"
+    dir: deployables/frontend
+    cmds: [pnpm tauri dev --config src-tauri/tauri.devtools.conf.json]
+
+  dev:enron:
+    desc: "download the Enron mail set for the Gmail mock (423 MB, once)"
+    vars:
+      DIR: '{{.AIME_ENRON_DIR | default (printf "%s/.cache/aime-enron" .HOME)}}'
+    cmds:
+      - mkdir -p "{{.DIR}}"
+      # -C - resumes, and the rename at the end marks it complete
+      - curl -fL -C - -o "{{.DIR}}/enron.tar.gz.part" https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz
+      - mv "{{.DIR}}/enron.tar.gz.part" "{{.DIR}}/enron.tar.gz"
+    status:
+      - test -f "{{.DIR}}/enron.tar.gz"
+
   # docker stack
   db:up:
     desc: "start only postgres in docker"

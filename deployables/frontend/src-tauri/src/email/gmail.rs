@@ -33,6 +33,7 @@ pub type GmailApiClient = google_gmail1::Gmail<HttpsConnector<HttpConnector>>;
 
 pub mod auth;
 mod drafts;
+pub mod mock;
 pub mod repo;
 mod retry;
 mod sync;

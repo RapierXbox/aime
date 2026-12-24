@@ -7,6 +7,13 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  register a new gmail account with the oauth2 onboarding flow */
 	registerGmailAccount: () => typedError<null, AppError>(__TAURI_INVOKE("register_gmail_account")),
+	/**
+	 *  Dev only: replaces the mocked account, including its local mail, with another mailbox.
+	 *  Returns the new account id. Real accounts are not touched.
+	 */
+	devSetMailbox: (mailbox: string) => typedError<string, AppError>(__TAURI_INVOKE("dev_set_mailbox", { mailbox })),
+	/**  running and recently ended jobs, oldest first */
+	listJobs: () => __TAURI_INVOKE<Job[]>("list_jobs"),
 	/**  list all email accounts registered with the application */
 	emailListAccounts: () => typedError<ListEmailEntry[], AppError>(__TAURI_INVOKE("email_list_accounts")),
 	/**
@@ -53,6 +60,7 @@ export const commands = {
 /** Events */
 export const events = {
 	invalidateEvent: makeEvent<InvalidateEvent>("invalidate-event"),
+	job: makeEvent<Job>("job"),
 };
 
 /* Types */
@@ -117,6 +125,29 @@ export type InvalidateEvent = ({ GetMessage: {
 
 /**  Machine-readable subset of `std::io::ErrorKind`; rest collapse to `Other`. */
 export type IoError = "NotFound" | "PermissionDenied" | "AlreadyExists" | "Connection" | "TimedOut" | "UnexpectedEof" | "Other";
+
+export type Job = {
+	id: number,
+	/**  the job this one was started from */
+	parent: number | null,
+	/**  groups jobs of the same type, e.g. "sync" */
+	kind: string,
+	title: string,
+	status: JobStatus,
+	/**  latest step, or the error of a failed job */
+	message: string | null,
+	completed: number,
+	/**  `None` while the amount of work is unknown */
+	total: number | null,
+	/**  unix time in milliseconds */
+	started_at: number,
+	/**  set once the job has ended */
+	duration_ms: number | null,
+};
+
+export type JobStatus = "Running" | "Done" | "Failed" | 
+/**  dropped before it finished, e.g. because the task was aborted */
+"Cancelled";
 
 export type ListEmailEntry = {
 	id: string,
