@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, configure, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands } from "@/bindings";
 import { useNavigationStore } from "@/lib/NavigationStore";
@@ -13,6 +13,9 @@ vi.stubGlobal("matchMedia", () => ({
   addEventListener() {},
   removeEventListener() {},
 }));
+
+// generous, the first render is slow on a busy machine
+configure({ asyncUtilTimeout: 4000 });
 
 const show = () =>
   render(

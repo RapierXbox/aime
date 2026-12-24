@@ -2,11 +2,11 @@ import { commands, type MailBox, type Message } from "@/bindings";
 import { qk } from "@/lib/queryKeys";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import React from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
 import { Progress as ProgressBar } from "radix-ui";
-import { Button } from "@/components/ui/button";
 
 
 const InboxPage: React.FC<{
@@ -68,21 +68,18 @@ const InboxPage: React.FC<{
     const message = messages[next];
     if (!message) return;
     void selectEmail(accountId, message).catch(() => {});
-    const rows = list.current?.querySelectorAll("[data-row]");
-    rows?.[next]?.scrollIntoView({ block: "nearest" });
   };
+  // the open row is the highlighted one, keep it in view
+  React.useEffect(() => {
+    list.current
+      ?.querySelector(".bg-sidebar-accent")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedId]);
 
   return (
-    <div className="w-[20rem] flex flex-col min-h-0">
+    <div ref={list} tabIndex={0} role="group" aria-label="Messages, use arrow up and down to open" onKeyDown={onKeyDown} className="w-[20rem] flex flex-col min-h-0 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
       <SyncProgress accountId={accountId} />
-      <div
-        ref={list}
-        tabIndex={0}
-        role="group"
-        aria-label="Messages, use arrow up and down to open"
-        onKeyDown={onKeyDown}
-        className="flex-1 pt-2 divide-y divide-accent [overflow-y:overlay] outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-      >
+      <div className="flex-1 pt-2 divide-y divide-accent [overflow-y:overlay]">
         {q.data?.pages?.map((group, i) => (
           <React.Fragment key={i}>
             {group.messages.map((msg) => (
@@ -178,7 +175,6 @@ const EmailPreview: React.FC<{
   // Keep in sync with the type scale; lets a virtualizer use a plain estimateSize.
   return (
     <div
-      data-row
       className={cn("px-2 py-1 h-18 overflow-hidden cursor-pointer", {
         "bg-sidebar-accent": active,
       })}

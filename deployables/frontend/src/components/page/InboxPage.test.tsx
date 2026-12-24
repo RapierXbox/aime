@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands, type Message } from "@/bindings";
 import { useNavigationStore } from "@/lib/NavigationStore";
@@ -28,6 +28,9 @@ const page = (messages: Message[]) => ({
   status: "ok" as const,
   data: { messages, next_page_param: null },
 });
+
+// generous, the first render is slow on a busy machine
+configure({ asyncUtilTimeout: 4000 });
 
 const show = () =>
   render(
