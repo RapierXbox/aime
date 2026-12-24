@@ -26,6 +26,8 @@ google_client_secret.json
 CLAUDE.md
 frontend/src-tauri/google_client_secret.json
 deployables/frontend/src-tauri/google_client_secret.json
+# the fake one for tests and ci
+!deployables/frontend/src-tauri/fixtures/google_client_secret.json
 
 id_ed25519
 
