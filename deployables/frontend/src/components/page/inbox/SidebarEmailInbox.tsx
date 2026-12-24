@@ -72,6 +72,7 @@ const SidebarEmailInbox: React.FC<{
               <SidebarMenuSubButton asChild>
                 <button
                   type="button"
+                  aria-current={active === it.id ? "page" : undefined}
                   className={cn("w-full cursor-pointer", {
                     "bg-sidebar-accent": active === it.id,
                   })}

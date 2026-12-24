@@ -7,6 +7,7 @@ import { editable, emailError, unwrap } from "@/lib/drafts";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import ConfirmButton from "@/components/ConfirmButton";
 import { DevOnly } from "@/components/dev/DevOnly";
 import { EmailBodyFrame } from "@/components/page/inbox/MessageView";
 import { RichTextEditor } from "./RichTextEditor";
@@ -91,6 +92,13 @@ export default function DraftComposer({
             : d.status === "Unknown"
               ? "Gmail status unknown"
               : d.status;
+  const send = () =>
+    void action(async () => {
+      if (!navigator.onLine) throw "EmailNetworkError";
+      const saved = await flushDraft(d.id);
+      const sent = await unwrap(commands.sendDraft(saved.id, saved.revision));
+      useDraftStore.getState().discardBuffer(d.id, sent);
+    });
   const change = (field: "to" | "cc" | "bcc" | "subject", value: string) =>
     useDraftStore.getState().change(draftId, { [field]: value });
   const resolve = async (choice: ConflictChoice) => {
@@ -118,6 +126,13 @@ export default function DraftComposer({
     <section
       className="h-full flex flex-col min-w-0"
       aria-label="Email composer"
+      // capture, so the editor does not add a line first
+      onKeyDownCapture={(e) => {
+        if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.repeat) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!locked && !conflict) send();
+      }}
     >
       <header className="p-3 border-b border-border flex items-center gap-2 flex-wrap">
         <strong className="text-sm">From: {name}</strong>
@@ -303,6 +318,8 @@ export default function DraftComposer({
                       ? "Subject"
                       : key[0].toUpperCase() + key.slice(1)
                   }
+                  // a new mail starts at the recipient
+                  autoFocus={key === "to" && !buffer.fields.to}
                   value={buffer.fields[key]}
                   disabled={locked}
                   onChange={(e) => change(key, e.target.value)}
@@ -329,20 +346,12 @@ export default function DraftComposer({
               </details>
             )}
           </div>
-          <footer className="p-3 border-t border-border flex gap-2">
+          <footer className="p-3 border-t border-border flex flex-wrap gap-2">
             <Button
               className="rounded-none"
               disabled={locked || conflict}
-              onClick={() =>
-                void action(async () => {
-                  if (!navigator.onLine) throw "EmailNetworkError";
-                  const saved = await flushDraft(d.id);
-                  const sent = await unwrap(
-                    commands.sendDraft(saved.id, saved.revision),
-                  );
-                  useDraftStore.getState().discardBuffer(d.id, sent);
-                })
-              }
+              title="Send (Ctrl+Enter or ⌘+Enter)"
+              onClick={send}
             >
               Send
             </Button>
@@ -359,20 +368,21 @@ export default function DraftComposer({
             >
               Save & sync
             </Button>
-            <Button
-              variant="ghost"
-              className="rounded-none ml-auto"
-              disabled={locked || conflict}
-              onClick={() =>
-                void action(async () => {
-                  const saved = await flushDraft(d.id);
-                  await unwrap(commands.deleteDraft(saved.id, saved.revision));
-                  await useNavigationStore.getState().closePanel();
-                })
-              }
-            >
-              Discard draft
-            </Button>
+            {/* deletes the Gmail draft too and cannot be undone, so it asks first */}
+            <div className="ml-auto [&>div]:flex-wrap [&>div]:justify-end">
+              <ConfirmButton
+                label="Discard draft"
+                question="Delete for good?"
+                disabled={locked || conflict}
+                onConfirm={() =>
+                  void action(async () => {
+                    const saved = await flushDraft(d.id);
+                    await unwrap(commands.deleteDraft(saved.id, saved.revision));
+                    await useNavigationStore.getState().closePanel();
+                  })
+                }
+              />
+            </div>
           </footer>
         </>
       )}
