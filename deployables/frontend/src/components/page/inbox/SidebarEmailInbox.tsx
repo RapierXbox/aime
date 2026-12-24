@@ -27,7 +27,9 @@ const SidebarEmailInbox: React.FC<{
 }> = ({ acc }) => {
   const openInbox = useNavigationStore((state) => state.openInbox);
   const active = useNavigationStore((state) =>
-    state.inbox?.accountId === acc.id ? state.inbox.inboxId : null,
+    state.search === null && state.inbox?.accountId === acc.id
+      ? state.inbox.inboxId
+      : null,
   );
 
   const [composeError, setComposeError] = useState<string | null>(null);

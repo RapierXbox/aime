@@ -1,12 +1,14 @@
 import AccountSection from "./settings/AccountSection";
 import ApplicationSection from "./settings/ApplicationSection";
 import DevicesSection from "./settings/DevicesSection";
+import SearchSection from "./settings/SearchSection";
 import SecuritySection from "./settings/SecuritySection";
 import { Separator } from "../ui/separator";
 import {
   KeyRound,
   LaptopMinimal,
   MonitorSmartphone,
+  Search,
   User,
   type LucideProps,
 } from "lucide-react";
@@ -17,6 +19,7 @@ export type SettingsSection =
   | "account"
   | "application"
   | "devices"
+  | "search"
   | "security";
 
 const LoginPage: React.FC = () => {
@@ -77,6 +80,7 @@ const SECTIONS: {
     component: DevicesSection,
     icon: MonitorSmartphone,
   },
+  { name: "Search", id: "search", component: SearchSection, icon: Search },
   {
     name: "Security",
     id: "security",
