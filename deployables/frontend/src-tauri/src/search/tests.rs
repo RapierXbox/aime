@@ -24,6 +24,8 @@ struct Model {
     /// more texts than this time out
     too_many: Option<usize>,
     rerank_fails: bool,
+    /// the user turns the search off while the next call is on the way
+    turns_off: Mutex<Option<DbPool>>,
 }
 
 impl Model {
@@ -43,6 +45,10 @@ impl Embedder for Fake {
     async fn embed(&self, texts: &[String]) -> Result<Embeddings, AimeError> {
         let model = &self.0;
         model.batches.lock().unwrap().push(texts.len());
+        let turns_off = model.turns_off.lock().unwrap().take();
+        if let Some(db) = turns_off {
+            Store(db).set_enabled(false).await?;
+        }
         if let Some(Some(e)) = model.answers.lock().unwrap().pop_front() {
             return Err(e);
         }
@@ -385,4 +391,47 @@ async fn results_are_the_closest_mails_in_the_order_of_the_reranker() {
     it.add("b", 2, "invoice").await;
     it.index().await;
     assert_eq!(it.find("invoice").await, ["b", "a"]);
+}
+
+#[tokio::test]
+async fn nothing_is_sent_after_the_user_turns_it_off() {
+    let it = Setup::new(Model::default()).await;
+    for i in 0..10 {
+        it.add(&i.to_string(), i, "invoice").await;
+    }
+    *it.model.turns_off.lock().unwrap() = Some(it.db.clone());
+    it.index().await;
+    assert_eq!(*it.model.batches.lock().unwrap(), [4]);
+    assert_eq!(it.search.status().state, SearchIndexState::Idle);
+}
+
+#[tokio::test]
+async fn a_logout_turns_the_search_off() {
+    let it = Setup::new(Model::default()).await;
+    it.add("a", 1, "invoice").await;
+    it.index().await;
+    let logged_out = AimeAuth::LoggedOut {
+        device_removed: false,
+    };
+    it.search.auth_changed(logged_out).await;
+    it.search
+        .auth_changed(AimeAuth::LoggedIn { email: None })
+        .await;
+    assert!(!it.search.store.enabled().await.unwrap());
+    assert!(!it.search.status().enabled);
+}
+
+#[tokio::test]
+async fn a_batch_that_waits_for_its_turn_is_dropped_when_turned_off() {
+    let it = Setup::new(Model::default()).await;
+    it.add("a", 1, "invoice").await;
+    it.search.store.set_enabled(true).await.unwrap();
+    let turn = it.search.turn.lock().await;
+    let search = it.search.clone();
+    let indexer = tokio::spawn(async move { search.index_pending(&mut 0).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    it.search.set_enabled(false).await.unwrap();
+    drop(turn);
+    indexer.await.unwrap().unwrap();
+    assert!(it.model.batches.lock().unwrap().is_empty());
 }

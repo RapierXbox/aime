@@ -132,7 +132,7 @@ fn clean_line(line: &str) -> String {
     let visible: String = line.chars().filter(|&c| !is_invisible(c)).collect();
     visible
         .split_whitespace()
-        .filter(|word| !word.contains("://") && !(word.len() > MAX_WORD && word.is_ascii()))
+        .filter(|word| !word.contains("://") && !word.contains("www.") && !(word.len() > MAX_WORD && word.is_ascii()))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -266,7 +266,7 @@ mod tests {
     fn links_and_encoded_data_are_dropped() {
         let token = "A1".repeat(40);
         let body = format!(
-            "Reset it here: https://example.com/reset?token=secret <http://x.y/z> {token} soon"
+            "Reset it here: https://example.com/reset?token=secret <http://x.y/z> <www.x.y/z> {token} soon"
         );
         assert_eq!(plain("s", &body), "s\nReset it here: soon");
         // languages without spaces have long words

@@ -18,6 +18,8 @@ export const searchQuery = (query: string) =>
     queryFn: () => unwrap(commands.searchMail(query)),
     enabled: query !== "",
     staleTime: Infinity,
+    // or a page that was hidden for long would search again by itself
+    gcTime: Infinity,
     retry: false,
     networkMode: "always",
   });

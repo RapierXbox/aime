@@ -68,10 +68,16 @@ impl MailSearch {
                 return Ok(());
             }
 
-            if !self.index(&pending, failures).await? {
-                // only mails are left that the server cannot handle, the next run tries them again
-                self.update(|it| it.state = SearchIndexState::Idle);
-                return Ok(());
+            match self.index(&pending, failures).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    // only mails are left that the server cannot handle, the next run tries them again
+                    self.update(|it| it.state = SearchIndexState::Idle);
+                    return Ok(());
+                }
+                // turned off on the way, the next round sees that
+                Err(AimeError::SearchOff) => {}
+                Err(e) => return Err(e),
             }
         }
     }
@@ -102,7 +108,7 @@ impl MailSearch {
                 }
                 Err(e) if is_about_the_batch(&e) => {
                     // the mail or the server? any other text tells
-                    self.embedder.embed(&["mail".to_owned()]).await?;
+                    self.embed_mail(&["mail".to_owned()]).await?;
                     warn!("left out a mail that cannot be embedded: {e}");
                     rest = &rest[1..];
                 }
@@ -138,10 +144,7 @@ impl MailSearch {
             }
         }
         if !texts.is_empty() {
-            let embeddings = {
-                let _turn = self.turn.lock().await;
-                self.embedder.embed(&texts).await?
-            };
+            let embeddings = self.embed_mail(&texts).await?;
             self.store.save(&ids, &embeddings).await?;
         }
         self.store.save_without_text(&without_text).await?;

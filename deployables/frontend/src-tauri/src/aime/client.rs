@@ -279,7 +279,9 @@ impl AimeClient {
         let response = self.authed(Method::POST, "/v1/embed", Some(body)).await?;
         let embeddings: Embeddings = json(response).await?;
         let dim = embeddings.dim as usize;
-        if embeddings.vectors.len() != texts.len()
+        // a dim of 0 is how the index marks mail without text
+        if dim == 0
+            || embeddings.vectors.len() != texts.len()
             || embeddings.vectors.iter().any(|it| it.len() != dim)
         {
             return Err(AimeError::BadResponse);

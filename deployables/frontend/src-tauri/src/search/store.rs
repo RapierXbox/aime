@@ -48,9 +48,15 @@ impl Store {
 
     /// Number of mails that are done
     pub async fn count(&self) -> Result<i64> {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM message_embeddings"#)
-            .fetch_one(&self.0)
-            .await
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!: i64" FROM message_embeddings e
+             WHERE NOT EXISTS (
+                SELECT 1 FROM message_has_label l
+                WHERE l.account_id = e.account_id AND l.provider_msg_id = e.provider_msg_id
+                    AND l.label_id IN ('SPAM', 'TRASH', 'DRAFT'))"#
+        )
+        .fetch_one(&self.0)
+        .await
     }
 
     /// Mails without a vector, newest first. Skeletons are not loaded yet, and nobody searches in
@@ -145,7 +151,8 @@ impl Store {
 
     /// `embeddings` has a vector for each of `mails`. Mails deleted in the meantime are skipped.
     pub async fn save(&self, mails: &[MailId], embeddings: &Embeddings) -> Result<()> {
-        let mut tx = self.0.begin().await?;
+        // immediate: a transaction that reads first fails if a sync writes in between
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         drop_other_model(&mut tx, &embeddings.model, embeddings.dim).await?;
         for (id, vector) in mails.iter().zip(&embeddings.vectors) {
             let bytes: Vec<u8> = vector.iter().flat_map(|it| it.to_le_bytes()).collect();
@@ -165,7 +172,7 @@ impl Store {
 
     /// Whether vectors had to go because they came from another model
     pub async fn drop_other_model(&self, model: &str, dim: u32) -> Result<bool> {
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let dropped = drop_other_model(&mut tx, model, dim).await?;
         tx.commit().await?;
         Ok(dropped)

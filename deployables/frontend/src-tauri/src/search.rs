@@ -178,16 +178,43 @@ impl MailSearch {
         }
     }
 
-    pub async fn search(&self, query: &str) -> Result<Vec<SearchHit>, AimeError> {
-        if !self.store.enabled().await? {
-            return Err(AimeError::SearchOff);
+    async fn still_on(&self) -> Result<(), AimeError> {
+        if self.store.enabled().await? {
+            Ok(())
+        } else {
+            Err(AimeError::SearchOff)
         }
+    }
+
+    /// The text of mail only leaves through here. Asks again once it is its turn, the search may
+    /// have been turned off while it waited.
+    async fn embed_mail(&self, texts: &[String]) -> Result<Embeddings, AimeError> {
+        let _turn = self.turn.lock().await;
+        self.still_on().await?;
+        self.embedder.embed(texts).await
+    }
+
+    /// Whoever logs in next has not agreed to anything, so a logout turns the search off
+    async fn auth_changed(&self, auth: AimeAuth) {
+        match auth {
+            AimeAuth::LoggedIn { .. } => self.resume(),
+            AimeAuth::LoggedOut { .. } => {
+                if let Err(e) = self.set_enabled(false).await {
+                    warn!("could not turn the search off after the logout: {e}");
+                }
+            }
+        }
+    }
+
+    pub async fn search(&self, query: &str) -> Result<Vec<SearchHit>, AimeError> {
+        self.still_on().await?;
         let query = first_chars(query.trim(), MAX_QUERY_CHARS);
         if query.is_empty() {
             return Ok(Vec::new());
         }
 
         let _turn = self.turn.lock().await;
+        self.still_on().await?;
         let embedded = self.embedder.embed(std::slice::from_ref(&query)).await?;
         let vector = embedded.vectors.first().ok_or(AimeError::BadResponse)?;
         if self
@@ -221,6 +248,7 @@ impl MailSearch {
             return Ok(Vec::new());
         }
 
+        self.still_on().await?;
         let order = self
             .reranker
             .rerank(&query, &docs)
@@ -262,9 +290,8 @@ pub fn setup(app: &App) {
     });
     let on_auth = search.clone();
     AimeAuth::listen(app, move |event| {
-        if let AimeAuth::LoggedIn { .. } = event.payload {
-            on_auth.resume();
-        }
+        let search = on_auth.clone();
+        async_runtime::spawn(async move { search.auth_changed(event.payload).await });
     });
 
     let indexer = search.clone();
