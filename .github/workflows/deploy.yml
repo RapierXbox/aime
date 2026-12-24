@@ -69,7 +69,7 @@ jobs:
           }
 
       - name: Install Ansible
-        run: pip install --quiet "ansible==15.1.0"
+        run: pip install --quiet -r ansible/requirements.txt
 
       - name: Install Ansible collections
         run: task deps:ansible

@@ -3,6 +3,7 @@
     name: [wireguard, wireguard-tools]
     state: present
     update_cache: true
+    cache_valid_time: 3600
 
 - name: Ensure /etc/wireguard exists
   ansible.builtin.file:
@@ -45,10 +46,11 @@
   vars:
     server_private_key: "{{ aime_wg_privkey.content | b64decode | trim }}"
   no_log: true
-  notify: aime.wireguard.restart
+  register: aime_wg_conf
 
+# not a handler, those run last and compose already needs the ip of the new config
 - name: Enable and start the tunnel
   ansible.builtin.systemd:
     name: wg-quick@wg0
     enabled: true
-    state: started
+    state: "{{ 'restarted' if aime_wg_conf is changed else 'started' }}"
