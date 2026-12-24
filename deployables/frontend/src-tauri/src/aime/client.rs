@@ -360,7 +360,10 @@ impl AimeClient {
             .await
             .map_err(|e| match e {
                 // the id belongs to another key, for example after the server database was reset
-                ApiError::Status { code, .. } if code == StatusCode::UNAUTHORIZED => {
+                // by the message too, a 401 from a proxy must not cost the key
+                ApiError::Status {
+                    code, ref message, ..
+                } if code == StatusCode::UNAUTHORIZED && message == "unauthorized" => {
                     AimeError::UnknownDevice
                 }
                 e => e.into(),
@@ -417,15 +420,17 @@ impl AimeClient {
 
     /// `device_removed`: the server did it, not the user of this device
     fn forget_device(&self, device_removed: bool) -> Result<()> {
-        {
+        let deleted = {
             let mut state = self.state();
             state.session = None;
             if state.device.take().is_none() {
                 return Ok(());
             }
-        }
+            // under the lock, so it can never hit the key of a login that follows
+            self.store.delete()
+        };
         (self.on_change)(AimeAuth::LoggedOut { device_removed });
-        self.store.delete().map_err(|_| AimeError::Keyring)
+        deleted.map_err(|_| AimeError::Keyring)
     }
 
     fn report_change(&self) {

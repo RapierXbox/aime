@@ -64,6 +64,8 @@ struct Backend {
     sessions: HashMap<String, i64>,
     next_id: i64,
     opened_sessions: u32,
+    /// refuses the next signature with this message
+    refuse_verify: Option<&'static str>,
     /// answers the next request with this instead
     fail_next: Option<(StatusCode, Option<&'static str>)>,
 }
@@ -262,6 +264,9 @@ fn router(backend: Shared) -> Router {
                     req["signature"].as_str().unwrap(),
                 ) {
                     return error(StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+                if let Some(message) = b.refuse_verify.take() {
+                    return error(StatusCode::UNAUTHORIZED, message);
                 }
                 let token = format!("session-{}", b.id());
                 b.sessions.insert(token.clone(), device);
@@ -491,6 +496,27 @@ async fn a_removed_device_is_logged_out_and_told() {
         device_removed: true,
     };
     assert_eq!(events.lock().unwrap().last(), Some(&removed));
+}
+
+#[tokio::test]
+async fn only_the_backend_refusing_the_key_forgets_it() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    client(&server.url, &store)
+        .log_in(password_login(), "laptop")
+        .await
+        .unwrap();
+
+    let restarted = client(&server.url, &store);
+    server.backend.lock().unwrap().refuse_verify = Some("");
+    let result = restarted.account().await;
+    assert_eq!(result.unwrap_err(), AimeError::Server { status: 401 });
+    assert_eq!(restarted.auth(), Ok(logged_in()));
+
+    server.backend.lock().unwrap().refuse_verify = Some("unauthorized");
+    let result = restarted.account().await;
+    assert_eq!(result.unwrap_err(), AimeError::LoggedOut);
+    assert_eq!(*store.device.lock().unwrap(), None);
 }
 
 #[tokio::test]
