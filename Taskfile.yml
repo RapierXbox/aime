@@ -132,7 +132,7 @@ tasks:
     cmds: ["{{.COMPOSE}} stop db"]
 
   up:
-    desc: "build and start the full stack in docker"
+    desc: "build and start db + backend in docker, the rest needs --profile edge / monitoring"
     cmds: ["{{.COMPOSE}} up -d --build"]
 
   up:local:
