@@ -380,12 +380,13 @@ async fn oauth2_flow(http_client: reqwest::Client) -> Result<TempAuth, crate::Ap
     let state = query_params
         .get("state")
         .map(|s| CsrfToken::new(s.to_string()))
-        .expect("TODO Redirect URL missing state param");
+        .ok_or(crate::AppError::OAuth)?;
 
     let code = query_params
         .get("code")
         .map(|c| AuthorizationCode::new(c.to_string()))
-        .expect("TODO Redirect URL missing code param");
+        // there is none if the user cancelled on the google page
+        .ok_or(crate::AppError::EmailAuthorizationRequired)?;
 
     // this uses feature `timing-resistant-secret-traits` to compare `state` with `csrf_token` in a timing-resistant way
     if state != csrf_token {

@@ -24,6 +24,8 @@ import { flushAllDrafts } from "./lib/DraftStore";
 import InboxPage from "./components/page/InboxPage";
 import { Separator } from "./components/ui/separator";
 import { MessageView } from "./components/page/inbox/MessageView";
+import EmptyPanel from "./components/EmptyPanel";
+import { followTheme } from "./lib/theme";
 
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
@@ -72,22 +74,7 @@ function App() {
     return () => { void listener.then((unlisten) => unlisten()); };
   }, []);
 
-  // für automatischen dark/light mode
-  // TODO: change in settings
-  useEffect(() => {
-    const appWindow = getCurrentWindow();
-
-    const applyTheme = (theme: string | null) => {
-      const isDark =
-        theme === "dark" ||
-        (theme == null &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.classList.toggle("dark", isDark);
-    };
-
-    appWindow.theme().then(applyTheme);
-    appWindow.onThemeChanged(({ payload }) => applyTheme(payload));
-  }, []);
+  useEffect(() => followTheme(), []);
 
   const inbox = useNavigationStore((it) => it.inbox);
   const settings = useNavigationStore((it) => it.settings);
@@ -137,9 +124,7 @@ function App() {
                     message={rightPanel.message}
                   />
                 ) : (
-                  <div className="p-4 text-sm text-muted-foreground">
-                    Select an email to view it
-                  </div>
+                  <EmptyPanel />
                 )}
               </div>
             </Activity>
@@ -147,7 +132,7 @@ function App() {
         </SidebarInset>
       </SidebarProvider>
       <Dialog open={!!settings} onOpenChange={(open) => !open && closeSettings()}>
-        <DialogContent className="flex h-[80vh] p-0 gap-0 rounded-none sm:max-w-3xl">
+        <DialogContent aria-describedby={undefined} className="flex h-[80vh] p-0 gap-0 rounded-none sm:max-w-3xl">
           <DialogTitle className="sr-only">Settings</DialogTitle>
           {/* Settings throws without a section; content stays mounted during the close animation */}
           {settings && <Settings />}
