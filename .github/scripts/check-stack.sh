@@ -15,7 +15,8 @@ index=$(get "http://$ip/")
 [[ $index == *'id="root"'* ]] || fail "/ is not the spa"
 [[ $(get "http://$ip/some/client/route") == "$index" ]] || fail "unknown paths do not fall back to the spa"
 asset=$(grep -oE '/assets/[^"]+\.js' <<< "$index" | head -n 1)
-get -D - -o /dev/null "http://$ip$asset" | grep -qi 'cache-control:.*immutable' || fail "$asset is not cached"
+headers=$(get -D - -o /dev/null "http://$ip$asset")
+grep -qi 'cache-control:.*immutable' <<< "$headers" || fail "$asset is not cached"
 [[ $(get "http://$ip/metrics") == "$index" ]] || fail "/metrics is reachable from outside"
 echo "ok   spa: index, client routes, assets"
 
@@ -35,5 +36,7 @@ uid=$(grafana /api/datasources/name/Prometheus | jq -r .uid)
 [[ $(curl -s -o /dev/null -w '%{http_code}' -u admin:admin "http://$ip:3000/api/org") == 401 ]] || fail "grafana takes admin:admin"
 echo "ok   grafana: login and datasource"
 
-docker logs aime-backend-1 2>&1 | grep -q '"msg":"listening".*"backend":"onnx"' || fail "the backend does not run onnx"
+# no grep -q behind a pipe: it stops reading at the first hit, and with pipefail that fails at random
+logs=$(docker logs aime-backend-1 2>&1)
+grep -q '"msg":"listening".*"backend":"onnx"' <<< "$logs" || fail "the backend does not run onnx"
 echo "ok   backend: onnx"
