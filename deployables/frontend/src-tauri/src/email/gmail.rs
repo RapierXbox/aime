@@ -6,7 +6,7 @@ use std::{
 
 use base64::prelude::*;
 use base64::Engine;
-use google_gmail1::api::{MessagePartBody, MessagePartHeader};
+use google_gmail1::api::{MessagePartBody, MessagePartHeader, ModifyMessageRequest};
 use google_gmail1::{
     api::MessagePart,
     hyper_rustls::HttpsConnector,
@@ -332,6 +332,31 @@ impl GmailClient {
     pub async fn get_message(&self, msg_id: &str) -> Result<Message, AppError> {
         self.repo.get_message(msg_id).await
     }
+
+    /// Gmail first, so a failure leaves the local state matching the server.
+    pub async fn set_read(&self, msg_id: &str, read: bool) -> Result<(), AppError> {
+        let unread = Some(vec!["UNREAD".to_owned()]);
+        let request = if read {
+            ModifyMessageRequest {
+                remove_label_ids: unread,
+                ..Default::default()
+            }
+        } else {
+            ModifyMessageRequest {
+                add_label_ids: unread,
+                ..Default::default()
+            }
+        };
+        self.client
+            .users()
+            .messages_modify(request, "me", msg_id)
+            .add_scope("https://www.googleapis.com/auth/gmail.modify")
+            // setting a label twice changes nothing, so retrying is safe
+            .delegate(&mut self.quota.retrying(None).await)
+            .doit()
+            .await?;
+        self.repo.set_unread(msg_id, !read).await
+    }
 }
 
 // TODO: extract into (own) Gmail struct that has Gmail::full_sync and contains all relevant state
@@ -536,6 +561,45 @@ mod tests {
     use google_gmail1::api::{Message as GMessage, MessagePartHeader};
 
     use super::*;
+
+    #[tokio::test]
+    async fn set_read_changes_local_labels_only_if_gmail_accepts() {
+        // one connection, since every connection to sqlite::memory: is its own database
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        for sql in [
+            "INSERT INTO email_accounts (id, email, account_name, account_config) VALUES (1, 'a@b.c', 'test', '{}')",
+            "INSERT INTO labels (account_id, id, name, type) VALUES (1, 'UNREAD', 'UNREAD', 'system')",
+            "INSERT INTO messages (account_id, provider_msg_id) VALUES (1, 'm')",
+            "INSERT INTO message_has_label (account_id, provider_msg_id, label_id) VALUES (1, 'm', 'UNREAD')",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        let gmail = retry::tests::mock_gmail(vec![
+            (400, "{}".into()),
+            (200, "{}".into()),
+            (200, "{}".into()),
+        ])
+        .await;
+        let client = GmailClient::new(1, db.clone(), "a@b.c".into(), gmail);
+        let unread = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM message_has_label")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+
+        assert!(client.set_read("m", true).await.is_err());
+        assert_eq!(unread().await, 1);
+        client.set_read("m", true).await.unwrap();
+        assert_eq!(unread().await, 0);
+        client.set_read("m", false).await.unwrap();
+        assert_eq!(unread().await, 1);
+    }
 
     fn leaf(mime_type: &str, data: Option<Vec<u8>>) -> MessagePart {
         MessagePart {
