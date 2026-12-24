@@ -15,12 +15,27 @@
         "title": "aime",
         "width": 1200,
         "height": 900,
+        "minWidth": 860,
+        "minHeight": 560,
+        "preventOverflow": true,
         "resizable": true,
         "fullscreen": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline' https: http:",
+        "img-src": "'self' data: blob: https: http:",
+        "font-src": "'self' data: https: http:",
+        "media-src": "data: https: http:",
+        "connect-src": "'self' ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {
