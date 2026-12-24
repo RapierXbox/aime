@@ -19,7 +19,10 @@ use super::{
     ServerBackup, ServerBackups,
 };
 use crate::{
-    aime::{client::SecretStore, AimeError},
+    aime::{
+        client::{AimeClient, SecretStore},
+        AimeError, LoginMethod,
+    },
     AppError, DbPool, MIGRATOR,
 };
 
@@ -134,10 +137,10 @@ impl SecretStore for Keyring {
 }
 
 /// The files, the keyring and the running app of one device
-struct Device {
+struct Device<S = Server> {
     dir: TestDir,
     keyring: Keyring,
-    server: Server,
+    server: S,
     db: DbPool,
     backups: Arc<Backups>,
     activities: Arc<Mutex<Vec<BackupActivity>>>,
@@ -155,13 +158,13 @@ async fn open(path: &Path) -> DbPool {
         .unwrap()
 }
 
-impl Device {
-    async fn new(server: &Server) -> Self {
+impl<S: BackupServer + Clone + 'static> Device<S> {
+    async fn new(server: &S) -> Self {
         Self::start(TestDir::new(), Keyring::default(), server.clone()).await
     }
 
     /// What setup() of the app does
-    async fn start(dir: TestDir, keyring: Keyring, server: Server) -> Self {
+    async fn start(dir: TestDir, keyring: Keyring, server: S) -> Self {
         let (path, copies) = (dir.0.join("aime.sqlite"), dir.0.join("backup"));
         let changed = files::change_database(&path, &copies).await;
         let db = open(&path).await;
@@ -657,4 +660,96 @@ async fn no_table_with_secrets_of_the_device() {
         "settings",
     ];
     assert_eq!(tables, known);
+}
+
+/// One device of an account on a real backend
+#[derive(Clone)]
+struct RealServer(Arc<AimeClient>);
+
+impl RealServer {
+    async fn log_in(url: &str, email: &str, password: &str) -> Self {
+        let client = AimeClient::new(url, Box::new(Keyring::default()), Box::new(|_| {}));
+        // fails for the second device, the account exists then
+        let _ = client.sign_up(email, password).await;
+        let method = LoginMethod::Password {
+            email: email.to_owned(),
+            password: password.to_owned(),
+        };
+        client.log_in(method, "e2e").await.unwrap();
+        Self(Arc::new(client))
+    }
+}
+
+#[async_trait]
+impl BackupServer for RealServer {
+    async fn list(&self) -> Result<ServerBackups, AimeError> {
+        self.0.backups().await
+    }
+    async fn upload(&self, backup: &NewBackup, progress: OnProgress<'_>) -> Result<(), AimeError> {
+        self.0.upload_backup(backup, progress).await
+    }
+    async fn download(
+        &self,
+        id: i64,
+        to: &Path,
+        progress: OnProgress<'_>,
+    ) -> Result<(), AimeError> {
+        self.0.download_backup(id, to, progress).await
+    }
+    async fn delete(&self, id: i64) -> Result<(), AimeError> {
+        self.0.delete_backup(id).await
+    }
+}
+
+/// From one device to another over a real backend with BILLING_ENFORCE=false:
+/// `AIME_E2E_URL=http://localhost:8080 cargo test --lib backup -- --ignored`
+#[tokio::test]
+#[ignore = "needs a running backend"]
+async fn end_to_end_with_a_real_backend() {
+    let url = std::env::var("AIME_E2E_URL").expect("AIME_E2E_URL");
+    let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let (email, password) = (format!("backup-{unique}@example.com"), "even more correct horse");
+
+    let laptop = Device::new(&RealServer::log_in(&url, &email, password).await).await;
+    laptop.write("hello").await;
+    // more than fits into the buffers between here and the server
+    sqlx::query("UPDATE messages SET snippet = hex(randomblob(20000000))")
+        .execute(&laptop.db)
+        .await
+        .unwrap();
+    laptop.write("small").await;
+    let words = laptop.turn_on();
+    laptop.backups.create().await.unwrap();
+    laptop.write("later").await;
+    laptop.backups.create().await.unwrap();
+
+    let desktop = Device::new(&RealServer::log_in(&url, &email, password).await).await;
+    desktop.backups.enter_key(&words).await.unwrap();
+    let list = desktop.backups.list().await.unwrap().backups;
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|it| it.problem.is_none()));
+    desktop.backups.restore(list[1].id).await.unwrap();
+    let name = &desktop.copies()[0].1;
+    desktop.backups.use_copy(name).await.unwrap();
+    let desktop = desktop.restart().await;
+    assert_eq!(desktop.mails().await, ["hello", "small"]);
+
+    // both devices go on with the same account, up to the limit of the server
+    let mut made = 2;
+    let refused = loop {
+        match desktop.backups.create().await {
+            Ok(()) => made += 1,
+            Err(e) => break e,
+        }
+        assert!(made < 50, "there is no limit");
+    };
+    assert_eq!(refused, AimeError::BackupLimit);
+    laptop.backups.delete(list[1].id).await.unwrap();
+    laptop.backups.delete(list[1].id).await.unwrap();
+    desktop
+        .cannot_restore(list[1].id, AimeError::BackupGone)
+        .await;
+    laptop.backups.create().await.unwrap();
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    laptop.server.0.delete_account(password).await.unwrap();
 }
