@@ -75,7 +75,7 @@ jobs:
         with:
           go-version-file: deployables/backend/go.mod
 
-      - uses: golangci/golangci-lint-action@v10
+      - uses: golangci/golangci-lint-action@v9
         with:
           install-only: true
 

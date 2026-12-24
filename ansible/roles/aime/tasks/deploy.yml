@@ -89,7 +89,9 @@
     mode: "0600"
   diff: false # has the passwords
   vars:
-    aime_config_hash: "{{ (aime_config_files.results | map(attribute='stat.checksum') | list + aime.models | map(attribute='sha256') | list) | join | hash('sha256') }}"
+    aime_config_hash: >-
+      {{ ((aime_config_files.results | map(attribute='stat.checksum') | list)
+      + (aime.models | map(attribute='sha256') | list)) | join | hash('sha256') }}
 
 - name: Start the stack
   community.docker.docker_compose_v2:
