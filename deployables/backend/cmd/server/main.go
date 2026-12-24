@@ -31,7 +31,7 @@ func migrate(databaseURL string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }() // the migrations are committed by now
 	goose.SetBaseFS(migrationsFS)
 	if err := goose.SetDialect("postgres"); err != nil {
 		return err
@@ -76,7 +76,11 @@ func main() {
 	if err != nil {
 		fatal("opening encoder failed", err)
 	}
-	defer encoder.Close()
+	defer func() {
+		if err := encoder.Close(); err != nil {
+			logger.Error("closing encoder failed", "error", err)
+		}
+	}()
 
 	m := metrics.New()
 	m.RegisterDBPool(func() metrics.DBPoolStats {

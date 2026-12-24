@@ -213,7 +213,7 @@ func expectRaw(method, path string, headers map[string]string, payload []byte, w
 	must(err == nil, "%s %s: %v", method, path, err)
 	// the strict limiter allows 10 argon2 calls per burst from one ip; a real client waits too
 	for attempt := 0; res.StatusCode == 429 && want != 429 && attempt < 5; attempt++ {
-		res.Body.Close()
+		_ = res.Body.Close()
 		log.Printf("    %-6s %-40s 429, waiting for the rate limiter", method, path)
 		time.Sleep(3500 * time.Millisecond)
 		req.Body = io.NopCloser(bytes.NewReader(payload))
@@ -229,7 +229,7 @@ func expectRaw(method, path string, headers map[string]string, payload []byte, w
 }
 
 func body(res *http.Response) []byte {
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(res.Body)
 	must(err == nil, "read body: %v", err)
 	return b
