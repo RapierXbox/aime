@@ -109,6 +109,15 @@ jobs:
       - name: Check the stack
         run: .github/scripts/check-stack.sh "$WG_IP"
 
+      - name: Check the billing settings of int
+        run: |
+          docker exec aime-backend-1 printenv BILLING_ENFORCE | grep -x false
+          docker exec aime-backend-1 printenv START_CREDITS | grep -xE '[1-9][0-9]*'
+
+      # the images of the stack once more, with a second proxy in front of caddy
+      - name: Check the client address behind another proxy
+        run: .github/scripts/check-proxy.sh -e @ci.yml
+
       # the pinned files against the original python models, with the runtime of the image
       - uses: actions/setup-go@v7
         with:
@@ -131,6 +140,7 @@ jobs:
         run: |
           ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e '{"aime_group": {"env": "int", "backup": {"max_mb": 4000}}}'
           docker exec aime-caddy-1 grep 'max_size 4000MiB' /etc/caddy/Caddyfile
+          docker exec aime-backend-1 printenv BILLING_ENFORCE | grep -x true # the default, prod has nothing else
           ../.github/scripts/check-stack.sh "$WG_IP"
         working-directory: ansible
 

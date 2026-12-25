@@ -9,10 +9,13 @@
       - not (aime.postgres.password | string).endswith('\\')
       - not (aime.grafana.admin_password | string).endswith('\\')
       - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+      # caddy does not start with a name, and private_ranges would trust everybody in the tunnel
+      - aime.trusted_proxies is not string
+      - aime.trusted_proxies | reject('match', '^[0-9a-fA-F:.]+(/[0-9]+)?$') | length == 0
     fail_msg: >-
       needs vault_postgres_password, vault_grafana_admin_password, aime_host.wg.address
       and a 64 bit x86 or arm host (this one is {{ ansible_facts['architecture'] }}).
-      passwords must not end in a backslash
+      passwords must not end in a backslash, trusted_proxies has to be a list of ip addresses
 
 - name: Ensure app directory exists
   ansible.builtin.file:

@@ -1,0 +1,72 @@
+# on top of deploy/compose/docker-compose.yml: a second proxy in front of caddy and two clients.
+# started by check-proxy.sh, with the images of a stack that is built already
+x-client: &client
+  image: ${BACKEND_IMAGE:-aime-backend} # for its curl
+  pull_policy: never
+  init: true
+  entrypoint: [sleep, infinity]
+
+services:
+  db:
+    ports: !reset []
+
+  backend:
+    image: ${BACKEND_IMAGE:-aime-backend}
+    build: !reset null
+    pull_policy: never
+    environment:
+      BACKEND: stub
+
+  caddy:
+    image: ${CADDY_IMAGE:-aime-caddy}
+    build: !reset null
+    pull_policy: never
+    ports: !reset []
+    volumes: !override
+      - ${CADDYFILE:?}:/etc/caddy/Caddyfile:ro
+    networks:
+      default:
+      inside:
+        aliases: [caddy-inside]
+      outside:
+        aliases: [caddy-outside]
+
+  proxy:
+    image: nginx:stable-alpine
+    depends_on: [caddy]
+    volumes:
+      - ../../.github/scripts/proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      inside:
+        ipv4_address: 198.51.100.2
+        ipv6_address: 2001:db8:2::2
+      outside:
+        aliases: [proxy-outside]
+
+  alice:
+    <<: *client
+    networks:
+      outside:
+        ipv4_address: 192.0.2.10
+        ipv6_address: 2001:db8:1:a::10
+  bob:
+    <<: *client
+    networks:
+      outside:
+        ipv4_address: 192.0.2.11
+        ipv6_address: 2001:db8:1:b::11
+
+networks:
+  # the ranges are reserved for documentation, so they are nobody's
+  inside:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 198.51.100.0/24
+        - subnet: 2001:db8:2::/64
+  outside:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 192.0.2.0/24
+        - subnet: 2001:db8:1::/48
