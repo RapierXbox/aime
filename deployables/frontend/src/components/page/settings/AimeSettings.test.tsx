@@ -242,8 +242,12 @@ it("adds a passkey in the browser", async () => {
   show(<SecuritySection />);
   await screen.findByText("phone");
   expect(screen.getByText(/withstand future quantum/)).toBeTruthy();
-  type("Name of the new passkey, like phone", " security key ");
   type("Password to add the passkey", PASSWORD);
+  // long enough for the field but not for the server, the browser must not open for it
+  type("Name of the new passkey, like phone", "a ");
+  await click("Add a passkey");
+  expect(commands.aimeAddPasskey).not.toHaveBeenCalled();
+  type("Name of the new passkey, like phone", " security key ");
   await click("Add a passkey");
   expect(await screen.findByText("Continue in your browser.")).toBeTruthy();
   expect(commands.aimeAddPasskey).toHaveBeenCalledWith(

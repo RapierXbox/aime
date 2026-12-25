@@ -31,6 +31,9 @@ const NameField: React.FC<{
       required
       minLength={2}
       maxLength={64}
+      // the server trims, a refused name after the browser would leave an unused passkey behind
+      pattern={"\\s*\\S.*\\S\\s*"}
+      title="At least 2 characters"
       value={value}
       onChange={(e) => onChange(e.target.value)}
     />
