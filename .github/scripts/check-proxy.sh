@@ -6,10 +6,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
-export CADDYFILE=$tmp/Caddyfile
+export CADDYFILE=$tmp/Caddyfile MODELS_DIR=$tmp # the stub needs no models
 
 compose() {
-  docker compose -p "${PROJECT:-aime-proxy-check}" \
+  docker compose -p "${PROJECT:-aime-proxy-check}" --profile edge \
     -f deploy/compose/docker-compose.yml -f .github/scripts/proxy/compose.yml "$@"
 }
 cleanup() {
