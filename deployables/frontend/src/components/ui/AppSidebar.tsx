@@ -12,6 +12,7 @@ import {
   SidebarRail,
 } from "@/components/ui/sidebar";
 import { Separator } from "@/components/ui/separator";
+import AccountsStatus from "@/components/AccountsStatus";
 import { useQuery } from "@tanstack/react-query";
 import { commands } from "@/bindings";
 import SidebarEmailInbox from "@/components/page/inbox/SidebarEmailInbox";
@@ -54,6 +55,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               <SidebarEmailInbox acc={it} key={it.id} />
             ))}
           </SidebarMenu>
+          <AccountsStatus
+            pending={email_accs.isPending}
+            failed={email_accs.isError}
+            empty={email_accs.data?.length === 0}
+            onRetry={() => void email_accs.refetch()}
+          />
         </SidebarGroup>
       </SidebarContent>
       <Separator />

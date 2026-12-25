@@ -2,6 +2,7 @@ import { commands, type MailBox, type Message } from "@/bindings";
 import { qk } from "@/lib/queryKeys";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import React from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { displayName, formatDateHeader } from "@/lib/mailFormat";
 import { useNavigationStore } from "@/lib/NavigationStore";
@@ -42,21 +43,42 @@ const InboxPage: React.FC<{
 
   // load the next page once the bottom of the list scrolls into view
   const sentinel = React.useRef<HTMLDivElement>(null);
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, isError } = q;
   React.useEffect(() => {
     const el = sentinel.current;
     if (!el) return;
     const io = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting && hasNextPage && !isFetchingNextPage) {
+      // after a failure only the retry button asks again
+      if (entry.isIntersecting && hasNextPage && !isFetchingNextPage && !isError) {
         fetchNextPage();
       }
     });
     io.observe(el);
     return () => io.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, isError]);
+
+  // arrow up/down open the previous/next mail, so the list works without a mouse
+  const list = React.useRef<HTMLDivElement>(null);
+  const messages = q.data?.pages.flatMap((page) => page.messages) ?? [];
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    const at = messages.findIndex((m) => m.provider_msg_id === selectedId);
+    const next = at === -1 ? 0 : at + step;
+    const message = messages[next];
+    if (!message) return;
+    void selectEmail(accountId, message).catch(() => {});
+  };
+  // the open row is the highlighted one, keep it in view
+  React.useEffect(() => {
+    list.current
+      ?.querySelector(".bg-sidebar-accent")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedId]);
 
   return (
-    <div className="w-[20rem] flex flex-col min-h-0">
+    <div ref={list} tabIndex={0} role="group" aria-label="Messages, use arrow up and down to open" onKeyDown={onKeyDown} className="w-[20rem] flex flex-col min-h-0 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
       <SyncProgress accountId={accountId} />
       <div className="flex-1 pt-2 divide-y divide-accent [overflow-y:overlay]">
         {q.data?.pages?.map((group, i) => (
@@ -71,9 +93,39 @@ const InboxPage: React.FC<{
             ))}
           </React.Fragment>
         ))}
+        <ListStatus
+          pending={q.isPending || isFetchingNextPage}
+          failed={q.isError}
+          empty={q.isSuccess && messages.length === 0}
+          onRetry={() => void (q.isFetchNextPageError ? fetchNextPage() : q.refetch())}
+        />
         <div ref={sentinel} />
       </div>
     </div>
+  );
+};
+
+// what the list shows besides rows: loading, a failure, or nothing to show
+const ListStatus: React.FC<{
+  pending: boolean;
+  failed: boolean;
+  empty: boolean;
+  onRetry: () => void;
+}> = ({ pending, failed, empty, onRetry }) => {
+  if (failed)
+    return (
+      <div role="alert" className="flex items-center gap-2 px-2 py-2 text-xs text-destructive">
+        Could not load mail
+        <Button variant="outline" size="xs" className="rounded-none text-foreground" onClick={onRetry}>
+          Try again
+        </Button>
+      </div>
+    );
+  if (!pending && !empty) return null;
+  return (
+    <p role="status" className="px-2 py-2 text-xs text-muted-foreground">
+      {pending ? "Loading mail…" : "No mail here. Use the sync button to check for new mail."}
+    </p>
   );
 };
 
