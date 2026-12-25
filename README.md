@@ -52,14 +52,25 @@ then put its address into `trusted_proxies: ["..."]` under `aime_host` in the `h
 
 two more things need the https address: release builds of the app (`AIME_API_URL=https://...` when building, see `deployables/frontend/.env.example`) and passkeys, which also belong to that domain for good (`aime.passkey`, see below).
 
+#### backups of the server
+postgres is dumped every night to `/var/backups/aime`, the last 14 days stay (`aime.postgres.dump_dir`, `dump_keep_days`). `docker ps` says that `aime-db-dump-1` is unhealthy when there is no new one. to go back to one, on the server:
+
+`sudo /opt/aime/deploy/db-dump/restore.sh /var/backups/aime/aime-<day>.dump`
+
+the api is away for a few seconds. the database from before is kept under another name. backups that users made after the dump are not in it, and the backend deletes files it does not know when it starts, so copy the volume `aime_backup-data` first if you want to keep them.
+
+nothing of this leaves the server yet: the dumps and the volume `aime_backup-data` with the encrypted backups are on the same disk as the database. without a copy on another machine a broken disk takes everything.
+
+`vault_postgres_password` and `vault_grafana_admin_password` are only set when the volumes are new. to change one later, first change it in the running container (`ALTER ROLE aime PASSWORD '...'`, `grafana cli admin reset-admin-password`), then in the vault.
+
 ### Auth
 the auth conists of two main parts, both of which are pq. passkeys are an extra way to log in and are not, see below.
 #### master backup key
 this is a on device generated 128bit key used for encrypting your backups. this is never send in any way to the server.
-you can transfer it to other devices via a qr code, 12 words or via your icloud keychain. if possible its encryptet in storage via biometrics.
+you can transfer it to other devices via 12 words or a qr code with these words. it is stored in the keyring of your system. icloud keychain and biometrics are not built yet.
 #### devices sessions and enrollment
-do enroll a new device you can create a enrollment token. its single use and has a short ttl. it can be generated via account password, a passkey, a qr from another device or a mail link. then you generate a public and private keypair on your device. you then enroll your device using the public key and a enrollment token. 
-when you then want to pull a backup or use a encoding endpoint you can use your public key with your device id to generate a session token by generating a challange and solving it with your sk. its also possible to disable some login methods for more security. 
+do enroll a new device you can create a enrollment token. its single use and has a short ttl. it can be generated via account password, a passkey or another device that is logged in. a mail link is not built yet, there is no mail server. then you generate a public and private keypair on your device. you then enroll your device using the public key and a enrollment token. 
+when you then want to pull a backup or use a encoding endpoint you can use your public key with your device id to generate a session token by generating a challange and solving it with your sk. login methods cannot be disabled yet.
 
 #### passkeys
 a passkey is one more way to get a enrollment token, no email or password needed. everything after that (device key, sessions) stays the same and stays pq.
