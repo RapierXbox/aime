@@ -2,30 +2,13 @@ import { useState, type FormEvent } from "react";
 import { commands } from "@/bindings";
 import AimeErrorText from "@/components/AimeErrorText";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { isPasswordLongEnough, MIN_PASSWORD_LENGTH } from "@/lib/aime";
 import { useAuthStore } from "@/lib/AuthStore";
 import { unwrap } from "@/lib/drafts";
 import { useAimeAction } from "@/lib/useAimeAction";
 import AimeGate from "./AimeGate";
-
-const PasswordField: React.FC<{
-  label: string;
-  value: string;
-  isNew?: boolean;
-  onChange: (value: string) => void;
-}> = ({ label, value, isNew, onChange }) => (
-  <label className="flex flex-col gap-1 text-sm">
-    {label}
-    <Input
-      required
-      type="password"
-      autoComplete={isNew ? "new-password" : "current-password"}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-    />
-  </label>
-);
+import Passkeys from "./Passkeys";
+import PasswordField from "./PasswordField";
 
 const ChangePassword: React.FC = () => {
   const [current, setCurrent] = useState("");
@@ -74,8 +57,8 @@ const ChangePassword: React.FC = () => {
         onChange={setRepeated}
       />
       <p className="text-xs text-muted-foreground">
-        Other devices stay logged in with their own key. Remove them under
-        Devices if you do not trust them anymore.
+        Other devices stay logged in with their own key and passkeys keep
+        working. Remove the ones you do not trust anymore.
       </p>
       {problem ? (
         <p role="alert" className="text-sm text-destructive">
@@ -137,6 +120,7 @@ const SecuritySection: React.FC = () => (
     <AimeGate>
       <div className="flex flex-col gap-8">
         <ChangePassword />
+        <Passkeys />
         <DeleteAccount />
       </div>
     </AimeGate>

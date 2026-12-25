@@ -43,6 +43,14 @@ export function aimeErrorMessage(
       return wrongPassword;
     case "InvalidEnrollmentToken":
       return "This token is wrong, expired or already used. Create a new one.";
+    case "PasskeyRefused":
+      return "The server did not accept this passkey. Try another one or log in with your password.";
+    case "Browser":
+      return "Could not open your browser. See the log for details.";
+    case "BrowserTimeout":
+      return "The browser did not come back in time. Try again.";
+    case "Cancelled":
+      return "Cancelled.";
     case "EmailTaken":
       return "There already is an account with this email. Log in instead.";
     case "UnknownDevice":
@@ -83,6 +91,17 @@ export const aimeQueries = {
   usage: queryOptions({
     queryKey: qk.aimeUsage,
     queryFn: () => unwrap(commands.aimeUsage(USAGE_DAYS)),
+    ...live,
+  }),
+  /** the server has passkeys turned off by default */
+  passkeysOffered: queryOptions({
+    queryKey: qk.aimePasskeysOffered,
+    queryFn: () => unwrap(commands.aimePasskeysOffered()),
+    ...live,
+  }),
+  passkeys: queryOptions({
+    queryKey: qk.aimePasskeys,
+    queryFn: () => unwrap(commands.aimeListPasskeys()),
     ...live,
   }),
   devices: queryOptions({

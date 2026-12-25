@@ -12,7 +12,12 @@ import { useAuthStore } from "@/lib/AuthStore";
 import AimeLogin from "./AimeLogin";
 
 vi.mock("@/bindings", () => ({
-  commands: { aimeSignUp: vi.fn(), aimeLogIn: vi.fn() },
+  commands: {
+    aimeSignUp: vi.fn(),
+    aimeLogIn: vi.fn(),
+    aimePasskeysOffered: vi.fn(),
+    aimeCancelPasskey: vi.fn(),
+  },
   events: {},
 }));
 
@@ -25,6 +30,13 @@ const click = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
 const alertText = async () => (await screen.findByRole("alert")).textContent;
 
+const show = () =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AimeLogin />
+    </QueryClientProvider>,
+  );
+
 beforeEach(() => {
   vi.clearAllMocks();
   useAuthStore.setState({ status: "loggedOut", email: null, notice: null });
@@ -36,11 +48,11 @@ beforeEach(() => {
     status: "ok",
     data: null,
   });
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <AimeLogin />
-    </QueryClientProvider>,
-  );
+  vi.mocked(commands.aimePasskeysOffered).mockResolvedValue({
+    status: "ok",
+    data: false,
+  });
+  show();
 });
 afterEach(() => {
   cleanup();
@@ -172,4 +184,44 @@ it("logs in with a token of another device", async () => {
       token: "ABC",
     }),
   );
+});
+
+it("offers a passkey only if the server does", async () => {
+  await vi.waitFor(() =>
+    expect(commands.aimePasskeysOffered).toHaveBeenCalled(),
+  );
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: /passkey/ })).toBeNull();
+});
+
+it("waits for the browser and can be cancelled", async () => {
+  cleanup();
+  vi.mocked(commands.aimePasskeysOffered).mockResolvedValue({
+    status: "ok",
+    data: true,
+  });
+  let end: (error: AimeError) => void = () => {};
+  vi.mocked(commands.aimeLogIn).mockReturnValueOnce(
+    new Promise((resolve) => {
+      end = (error) => resolve(fail(error));
+    }),
+  );
+  show();
+  // no email or password needed
+  await screen.findByRole("button", { name: "Log in with a passkey" });
+  click("Log in with a passkey");
+  expect((await screen.findByRole("status")).textContent).toMatch(/browser/);
+  const logIn = screen.getByRole("button", { name: "Log in" });
+  expect((logIn as HTMLButtonElement).disabled).toBe(true);
+
+  click("Cancel");
+  expect(commands.aimeCancelPasskey).toHaveBeenCalledOnce();
+  end({ kind: "Cancelled" });
+  expect(await alertText()).toBe("Cancelled.");
+
+  click("Log in with a passkey");
+  await vi.waitFor(() =>
+    expect(useAuthStore.getState().status).toBe("loggedIn"),
+  );
+  expect(commands.aimeLogIn).toHaveBeenLastCalledWith({ kind: "Passkey" });
 });

@@ -21,6 +21,7 @@ use specta_typescript::Typescript;
 mod aime;
 mod email;
 pub mod error;
+mod loopback;
 mod search;
 mod secret_store;
 
@@ -95,6 +96,12 @@ fn command_builder() -> Builder<tauri::Wry> {
             aime::aime_log_out_everywhere,
             aime::aime_account,
             aime::aime_usage,
+            aime::aime_passkeys_offered,
+            aime::aime_list_passkeys,
+            aime::aime_add_passkey,
+            aime::aime_cancel_passkey,
+            aime::aime_rename_passkey,
+            aime::aime_delete_passkey,
             aime::aime_list_devices,
             aime::aime_rename_device,
             aime::aime_remove_device,

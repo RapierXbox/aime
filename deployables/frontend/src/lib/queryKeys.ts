@@ -10,6 +10,8 @@ export const qk = {
   aime: ["aime"] as const,
   aimeAccount: ["aime", "account"] as const,
   aimeUsage: ["aime", "usage"] as const,
+  aimePasskeysOffered: ["aime", "passkeysOffered"] as const,
+  aimePasskeys: ["aime", "passkeys"] as const,
   aimeDevices: ["aime", "devices"] as const,
   aimeSearch: (query: string) => ["aime", "search", query] as const,
   searchIndex: ["searchIndex"] as const,

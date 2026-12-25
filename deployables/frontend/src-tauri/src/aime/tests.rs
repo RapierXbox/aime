@@ -1,7 +1,7 @@
 //! The client against a fake server that keeps the rules of deployables/backend/internal/httpapi
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{
         atomic::{AtomicU32, Ordering::SeqCst},
         Arc, Mutex,
@@ -18,6 +18,7 @@ use axum::{
 };
 use base64::{prelude::BASE64_STANDARD, Engine};
 use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
+use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
 use serde_json::{json, Value};
 
 use super::{
@@ -66,6 +67,12 @@ struct Backend {
     opened_sessions: u32,
     /// refuses the next signature with this message
     refuse_verify: Option<&'static str>,
+    /// what the app sent with the last begin of a passkey
+    passkey_begin: Value,
+    /// instead of the page of the server
+    passkey_link: Option<&'static str>,
+    passkeys: BTreeMap<i64, String>,
+    passkeys_off: bool,
     /// answers the next request with this instead
     fail_next: Option<(StatusCode, Option<&'static str>)>,
 }
@@ -95,6 +102,20 @@ impl Backend {
             })
     }
 
+    fn begin_passkey(&mut self, begin: Value) -> Response {
+        self.passkey_begin = begin;
+        let link = self.passkey_link.unwrap_or(PASSKEY_PAGE);
+        let body = json!({ "url": link, "expires_at": "2030-01-01T00:00:00Z" });
+        (StatusCode::CREATED, Json(body)).into_response()
+    }
+
+    /// the code only counts together with the verifier of the app that started, and once
+    fn redeem_passkey(&mut self, req: &Value) -> bool {
+        let verifier = PkceCodeVerifier::new(req["code_verifier"].as_str().unwrap().to_owned());
+        let challenge = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
+        self.passkey_begin.take()["code_challenge"] == challenge.as_str() && req["code"] == "right"
+    }
+
     fn check_password(&self, password: &Value) -> Result<(), Response> {
         match self.password.as_deref() == password.as_str() && self.password.is_some() {
             true => Ok(()),
@@ -102,6 +123,8 @@ impl Backend {
         }
     }
 }
+
+const PASSKEY_PAGE: &str = "https://aime.example.com/v1/passkey#ticket";
 
 fn error(code: StatusCode, message: &str) -> Response {
     (code, Json(json!({ "error": message }))).into_response()
@@ -338,8 +361,118 @@ fn router(backend: Shared) -> Router {
                 },
             ),
         )
+        .merge(passkey_router())
         .layer(middleware::from_fn_with_state(backend.clone(), fail_next))
         .with_state(backend)
+}
+
+fn passkey_router() -> Router<Shared> {
+    type Answer = Result<Response, Response>;
+
+    Router::new()
+        .route(
+            "/v1/passkey",
+            get(
+                async |State(b): State<Shared>| match b.lock().unwrap().passkeys_off {
+                    true => error(StatusCode::NOT_FOUND, "passkeys are off"),
+                    false => "<!doctype html>".into_response(),
+                },
+            ),
+        )
+        .route(
+            "/v1/auth/passkey/begin",
+            post(async |State(b): State<Shared>, Json(req): Json<Value>| {
+                b.lock().unwrap().begin_passkey(req)
+            }),
+        )
+        .route(
+            "/v1/auth/passkey/redeem",
+            post(async |State(b): State<Shared>, Json(req): Json<Value>| {
+                let mut b = b.lock().unwrap();
+                if !b.redeem_passkey(&req) {
+                    return error(StatusCode::UNAUTHORIZED, "passkey not accepted");
+                }
+                let token = b.enrollment_token();
+                Json(json!({ "enrollment_token": token, "expires_at": "2030-01-01T00:00:00Z" }))
+                    .into_response()
+            }),
+        )
+        .route(
+            "/v1/passkeys/begin",
+            post(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    b.check_password(&req["password"])?;
+                    Ok(b.begin_passkey(req))
+                },
+            ),
+        )
+        .route(
+            "/v1/passkeys",
+            post(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    if !b.redeem_passkey(&req) {
+                        return Err(error(StatusCode::BAD_REQUEST, "passkey not accepted"));
+                    }
+                    let id = b.id();
+                    let name = req["name"].as_str().unwrap().to_owned();
+                    b.passkeys.insert(id, name);
+                    Ok((StatusCode::CREATED, Json(json!({ "id": id }))).into_response())
+                },
+            )
+            .get(
+                async |State(b): State<Shared>, headers: HeaderMap| -> Answer {
+                    let b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    let passkeys: Vec<Value> = b
+                        .passkeys
+                        .iter()
+                        .map(|(id, name)| {
+                            json!({ "id": id, "name": name, "created_at": "2026-01-01T00:00:00Z" })
+                        })
+                        .collect();
+                    Ok(Json(json!({ "passkeys": passkeys })).into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/passkeys/{id}",
+            delete(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Path(id): Path<i64>,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    b.check_password(&req["password"])?;
+                    b.passkeys.remove(&id).unwrap();
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                },
+            )
+            .patch(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Path(id): Path<i64>,
+                       Json(req): Json<Value>|
+                       -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    let name = req["name"].as_str().unwrap().to_owned();
+                    *b.passkeys.get_mut(&id).unwrap() = name;
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                },
+            ),
+        )
 }
 
 fn verify(public_key: &[u8], nonce: &str, signature: &str) -> bool {
@@ -704,6 +837,146 @@ async fn texts_are_embedded_and_reranked() {
     );
 }
 
+/// A browser where the user always says yes and the page answers with `code`. Counts how often it
+/// was opened
+fn with_browser(
+    server: &Server,
+    code: &'static str,
+    store: &MemoryStore,
+) -> (AimeClient, Arc<AtomicU32>) {
+    let mut client = client(&server.url, store);
+    let opened = Arc::new(AtomicU32::new(0));
+    let (backend, count) = (server.backend.clone(), opened.clone());
+    client.browser.open = Box::new(move |url| {
+        assert_eq!(url, PASSKEY_PAGE);
+        count.fetch_add(1, SeqCst);
+        let begin = backend.lock().unwrap().passkey_begin.clone();
+        let app = format!("http://127.0.0.1:{}/", begin["redirect_port"]);
+        let state = begin["state"].as_str().unwrap().to_owned();
+        tokio::spawn(async move {
+            // another program guesses first
+            for query in [
+                "?code=evil".to_owned(),
+                "?code=evil&state=guess".to_owned(),
+                format!("?code={code}&state={state}"),
+            ] {
+                let _ = reqwest::get(format!("{app}{query}")).await;
+            }
+        });
+        Ok(())
+    });
+    (client, opened)
+}
+
+#[tokio::test]
+async fn a_passkey_logs_in() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    let (client, opened) = with_browser(&server, "right", &store);
+    assert_eq!(client.passkeys_offered().await, Ok(true));
+    let result = client.log_in(LoginMethod::Passkey, "laptop").await;
+    assert_eq!(result, Ok(logged_in()));
+    assert_eq!(server.device_names(), ["laptop"]);
+
+    let again = client.log_in(LoginMethod::Passkey, "laptop").await;
+    assert_eq!(again, Err(AimeError::AlreadyLoggedIn));
+    assert_eq!(opened.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_passkey_code_the_server_refuses_does_not_log_in() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    let (client, _) = with_browser(&server, "of-another-login", &store);
+    let result = client.log_in(LoginMethod::Passkey, "laptop").await;
+    assert_eq!(result, Err(AimeError::PasskeyRefused));
+    assert_eq!(client.auth(), Ok(LOGGED_OUT));
+
+    server.backend.lock().unwrap().passkeys_off = true;
+    assert_eq!(client.passkeys_offered().await, Ok(false));
+}
+
+#[tokio::test]
+async fn only_web_pages_are_opened() {
+    let server = Server::start().await;
+    let mut client = client(&server.url, &MemoryStore::default());
+    client.browser.open = Box::new(|url| panic!("opened {url}"));
+    for link in [
+        "file:///C:/Windows/System32/calc.exe",
+        "C:\\Windows\\System32\\calc.exe",
+        "ms-settings:",
+        "javascript:alert(1)",
+        "http://aime.example.com/v1/passkey#ticket",
+        "http://localhost.example.com/v1/passkey#ticket",
+        "",
+    ] {
+        server.backend.lock().unwrap().passkey_link = Some(link);
+        let result = client.log_in(LoginMethod::Passkey, "laptop").await;
+        assert_eq!(result, Err(AimeError::BadResponse), "{link}");
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_the_browser_can_be_cancelled() {
+    let server = Server::start().await;
+    let mut client = client(&server.url, &MemoryStore::default());
+    let opened = Arc::new(tokio::sync::Notify::new());
+    let signal = opened.clone();
+    client.browser.open = Box::new(move |_| {
+        signal.notify_one();
+        Ok(())
+    });
+
+    let (result, ()) = tokio::join!(client.log_in(LoginMethod::Passkey, "laptop"), async {
+        opened.notified().await;
+        client.cancel_passkey();
+    });
+    assert_eq!(result, Err(AimeError::Cancelled));
+
+    // the button again after the page was closed by accident: only the last one waits
+    let (first, second) = tokio::join!(client.log_in(LoginMethod::Passkey, "laptop"), async {
+        opened.notified().await;
+        tokio::join!(client.log_in(LoginMethod::Passkey, "laptop"), async {
+            opened.notified().await;
+            client.cancel_passkey();
+        })
+        .0
+    });
+    assert_eq!(first, Err(AimeError::Cancelled));
+    assert_eq!(second, Err(AimeError::Cancelled));
+
+    client.browser.open = Box::new(|_| Err(std::io::ErrorKind::NotFound.into()));
+    let result = client.log_in(LoginMethod::Passkey, "laptop").await;
+    assert_eq!(result, Err(AimeError::Browser));
+}
+
+#[tokio::test]
+async fn passkeys_are_added_renamed_and_deleted() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    let (client, opened) = with_browser(&server, "right", &store);
+    client.log_in(password_login(), "laptop").await.unwrap();
+
+    let wrong = client.add_passkey("phone", "wrong password!!").await;
+    assert_eq!(wrong, Err(AimeError::WrongPassword));
+    assert_eq!(opened.load(SeqCst), 0);
+    assert_eq!(client.add_passkey("phone", PASSWORD).await, Ok(()));
+
+    let passkeys = client.passkeys().await.unwrap();
+    assert_eq!(passkeys.len(), 1);
+    client.rename_passkey(passkeys[0].id, "key").await.unwrap();
+    assert_eq!(client.passkeys().await.unwrap()[0].name, "key");
+    let wrong = client
+        .delete_passkey(passkeys[0].id, "wrong password!!")
+        .await;
+    assert_eq!(wrong, Err(AimeError::WrongPassword));
+    client
+        .delete_passkey(passkeys[0].id, PASSWORD)
+        .await
+        .unwrap();
+    assert!(client.passkeys().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_key_that_cannot_be_saved_leaves_no_device_behind() {
     let server = Server::start().await;
@@ -785,4 +1058,49 @@ async fn end_to_end_with_a_real_backend() {
     laptop.delete_account(new_password).await.unwrap();
     let gone = laptop.log_in(login(new_password), "laptop").await;
     assert_eq!(gone, Err(AimeError::WrongPassword));
+}
+
+/// Opens the system browser, where the passkey has to be made and then used. A program in
+/// AIME_E2E_BROWSER gets the links instead if there is one:
+/// `AIME_E2E_URL=http://localhost:8080 cargo test --lib passkey -- --ignored`
+#[tokio::test]
+#[ignore = "needs a running backend with passkeys and someone at the browser"]
+async fn end_to_end_with_a_passkey() {
+    let url = std::env::var("AIME_E2E_URL").expect("AIME_E2E_URL");
+    let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let email = format!("e2e-passkey-{unique}@example.com");
+    let client = || {
+        let mut client = client(&url, &MemoryStore::default());
+        if let Ok(browser) = std::env::var("AIME_E2E_BROWSER") {
+            client.browser.open = Box::new(move |url| {
+                let mut command = std::process::Command::new(&browser);
+                command.arg(url).spawn().map(|_| ())
+            });
+        }
+        client
+    };
+
+    let laptop = client();
+    assert_eq!(laptop.passkeys_offered().await, Ok(true));
+    laptop.sign_up(&email, PASSWORD).await.unwrap();
+    let login = LoginMethod::Password {
+        email: email.clone(),
+        password: PASSWORD.to_owned(),
+    };
+    laptop.log_in(login, "laptop").await.unwrap();
+    laptop.add_passkey("e2e", PASSWORD).await.unwrap();
+
+    let desktop = client();
+    let logged_in = AimeAuth::LoggedIn { email: Some(email) };
+    let result = desktop.log_in(LoginMethod::Passkey, "desktop").await;
+    assert_eq!(result, Ok(logged_in));
+    assert_eq!(laptop.devices().await.unwrap().len(), 2);
+
+    let passkeys = desktop.passkeys().await.unwrap();
+    assert!(passkeys.len() == 1 && passkeys[0].last_used.is_some());
+    desktop
+        .delete_passkey(passkeys[0].id, PASSWORD)
+        .await
+        .unwrap();
+    laptop.delete_account(PASSWORD).await.unwrap();
 }

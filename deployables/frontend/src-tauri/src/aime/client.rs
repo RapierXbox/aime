@@ -20,6 +20,8 @@ use super::{
 };
 use crate::{search::Embeddings, AppError};
 
+mod passkey;
+
 type Result<T> = std::result::Result<T, AimeError>;
 
 /// Where the enrolled device is kept between app starts
@@ -47,6 +49,7 @@ struct State {
 
 pub struct AimeClient {
     api: Api,
+    pub(super) browser: passkey::Browser,
     store: Box<dyn DeviceStore>,
     /// called whenever the login state changes, also without the user doing anything
     on_change: Box<dyn Fn(AimeAuth) + Send + Sync>,
@@ -63,6 +66,7 @@ impl AimeClient {
     ) -> Self {
         Self {
             api: Api::new(base_url),
+            browser: passkey::Browser::default(),
             store,
             on_change,
             state: Mutex::default(),
@@ -98,6 +102,13 @@ impl AimeClient {
 
     /// Every login method ends in an enrollment token, from there on they are all the same
     pub async fn log_in(&self, method: LoginMethod, device_name: &str) -> Result<AimeAuth> {
+        // the user takes a while in the browser, so this is not under the lock
+        let method = match method {
+            LoginMethod::Passkey if self.device()?.is_none() => LoginMethod::EnrollmentToken {
+                token: self.passkey_token().await?,
+            },
+            method => method,
+        };
         {
             let _flow = self.auth_flow.lock().await;
             if self.device()?.is_some() {
@@ -114,6 +125,7 @@ impl AimeClient {
                     (enrollment.enrollment_token, Some(email))
                 }
                 LoginMethod::EnrollmentToken { token } => (token, None),
+                LoginMethod::Passkey => return Err(AimeError::AlreadyLoggedIn),
             };
             self.enroll(&token, email, device_name).await?;
         }
