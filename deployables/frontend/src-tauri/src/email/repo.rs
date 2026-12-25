@@ -34,11 +34,44 @@ pub enum AccountConfig {
 // Contains the history ID and status for a Gmail account.
 // When the history ID status is `KnownStale` or an incremental sync returns 404,
 // a full sync needs to be performed
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(from = "StoredHistoryID", into = "StoredHistoryID")]
 pub enum HistoryID {
-    // TODO change back ot u64
+    LastSynced(u64),
+    KnownStale,
+}
+
+/// How [`HistoryID`] is saved in the account config.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "HistoryID")]
+enum StoredHistoryID {
     LastSynced(String),
     KnownStale,
+}
+
+impl From<StoredHistoryID> for HistoryID {
+    /// An unreadable id only costs a full sync, an error would make the account unusable.
+    fn from(stored: StoredHistoryID) -> Self {
+        match stored {
+            StoredHistoryID::LastSynced(id) => id.parse().map_or_else(
+                |e| {
+                    error!("stored history id {id:?} is not a number ({e}), treating it as stale");
+                    Self::KnownStale
+                },
+                Self::LastSynced,
+            ),
+            StoredHistoryID::KnownStale => Self::KnownStale,
+        }
+    }
+}
+
+impl From<HistoryID> for StoredHistoryID {
+    fn from(id: HistoryID) -> Self {
+        match id {
+            HistoryID::LastSynced(id) => Self::LastSynced(id.to_string()),
+            HistoryID::KnownStale => Self::KnownStale,
+        }
+    }
 }
 
 pub async fn get_accounts<'a, E>(executor: &'a E) -> Result<Vec<EmailAccount>, crate::AppError>
@@ -121,10 +154,49 @@ pub struct Label {
     pub type_: String,
 }
 
-#[derive(Debug)]
+impl TryFrom<google_gmail1::api::Label> for Label {
+    type Error = MissingField;
+
+    fn try_from(label: google_gmail1::api::Label) -> Result<Self, MissingField> {
+        Ok(Self {
+            id: label.id.ok_or(MissingField::InLabel)?,
+            name: label.name.ok_or(MissingField::InLabel)?,
+            message_list_visibility: label.message_list_visibility,
+            label_list_visibility: label.label_list_visibility,
+            type_: label.type_.ok_or(MissingField::InLabel)?,
+        })
+    }
+}
+
+/// Whether the frontend shows outdated data now. Combine several with `|`.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NeedsCacheInvalidate {
     Yes,
     No,
+}
+
+impl From<bool> for NeedsCacheInvalidate {
+    fn from(changed: bool) -> Self {
+        if changed {
+            Self::Yes
+        } else {
+            Self::No
+        }
+    }
+}
+
+impl std::ops::BitOr for NeedsCacheInvalidate {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        (self == Self::Yes || other == Self::Yes).into()
+    }
+}
+
+impl std::ops::BitOrAssign for NeedsCacheInvalidate {
+    fn bitor_assign(&mut self, other: Self) {
+        *self = *self | other;
+    }
 }
 
 #[derive(Debug, Clone, Copy, Type, Serialize)]
@@ -165,6 +237,24 @@ pub struct MessageContents {
 
 pub struct MessageSkeleton {
     pub provider_msg_id: String,
+}
+
+/// A message as Gmail's lists and history refer to it, without its content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageRef {
+    pub id: String,
+    pub thread_id: Option<String>,
+}
+
+impl TryFrom<google_gmail1::api::Message> for MessageRef {
+    type Error = MissingField;
+
+    fn try_from(message: google_gmail1::api::Message) -> Result<Self, MissingField> {
+        Ok(Self {
+            id: message.id.ok_or(MissingField::MsgId)?,
+            thread_id: message.thread_id,
+        })
+    }
 }
 
 // each field is a message since they are

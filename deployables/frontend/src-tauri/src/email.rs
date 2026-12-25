@@ -27,7 +27,12 @@ use tokio::sync::Mutex;
 use crate::{
     email::{
         self,
-        gmail::{auth::Auth, repo::ListMessages, GmailApiClient},
+        gmail::{
+            auth::Auth,
+            repo::ListMessages,
+            sync::{SyncChanges, SyncMode},
+            GmailApiClient,
+        },
         repo::Message,
     },
     jobs::UpdateChannel,
@@ -189,33 +194,10 @@ pub async fn dev_email_full_sync(
     account_id: String,
     email_mng: State<'_, EmailManager>,
     update_channel: Channel<Progress>,
-    db_pool: State<'_, DbPool>,
     app: AppHandle,
 ) -> Result<(), crate::AppError> {
-    info!("do_onboard_sync for {account_id}");
-
-    let account_id = account_id
-        .parse::<i64>()
-        .map_err(|_| crate::AppError::ParseAccountID)?;
-
-    let client = email_mng
-        .inner()
-        .get_client(account_id)
-        .await
-        .ok_or(AppError::AccountNotFound)?;
-
-    let title = format!("Full sync {}", client.email_addr());
-    let res = UpdateChannel::from(update_channel)
-        .run("sync", title, |updates| client.full_sync(updates))
-        .await;
-    match res {
-        Ok(events) => emit_invalidations(&app, events),
-        Err(e) => {
-            emit_invalidations(&app, account_invalidations(account_id));
-            return Err(e);
-        }
-    }
-    Ok(())
+    let mode = SyncMode::Full;
+    sync_account(&account_id, mode, update_channel, &email_mng, &app).await
 }
 
 #[tauri::command]
@@ -232,43 +214,38 @@ pub async fn email_sync(
     email_mng: State<'_, EmailManager>,
     app: AppHandle,
 ) -> Result<(), crate::AppError> {
+    let mode = SyncMode::Incremental;
+    sync_account(&account_id, mode, update_channel, &email_mng, &app).await
+}
+
+/// Runs a sync as a job and tells the frontend what changed, also when it failed.
+async fn sync_account(
+    account_id: &str,
+    mode: SyncMode,
+    update_channel: Channel<Progress>,
+    email_mng: &EmailManager,
+    app: &AppHandle,
+) -> Result<(), AppError> {
     let account_id = account_id
         .parse::<i64>()
-        .map_err(|_| crate::AppError::ParseAccountID)?;
-
-    let client: Arc<gmail::GmailClient> = email_mng
-        .inner()
+        .map_err(|_| AppError::ParseAccountID)?;
+    let client = email_mng
         .get_client(account_id)
         .await
         .ok_or(AppError::AccountNotFound)?;
 
-    let title = format!("Sync {}", client.email_addr());
+    let title = match mode {
+        SyncMode::Incremental => format!("Sync {}", client.email_addr()),
+        SyncMode::Full => format!("Full sync {}", client.email_addr()),
+    };
     let res = UpdateChannel::from(update_channel)
-        .run("sync", title, |updates| client.sync(updates))
+        .run("sync", title, |updates| client.sync(mode, updates))
         .await;
-    info!("email_sync res = {res:?}");
+    info!("sync of account_id={account_id} ended: {res:?}");
 
-    match res {
-        Ok(events) => emit_invalidations(&app, events),
-        Err(e) => {
-            emit_invalidations(&app, account_invalidations(account_id));
-            return Err(e);
-        }
-    }
-    Ok(())
-}
-
-/// every cache of an account; used when a sync failed, since it may still have
-/// committed history pages or backfilled messages before the error
-fn account_invalidations(account_id: i64) -> Vec<InvalidateEvent> {
-    let account_id = account_id.to_string();
-    vec![
-        InvalidateEvent::Accounts,
-        InvalidateEvent::ListMessages {
-            account_id: account_id.clone(),
-        },
-        InvalidateEvent::GetMessage { account_id },
-    ]
+    let changes = res.as_ref().copied().unwrap_or(SyncChanges::UNKNOWN);
+    emit_invalidations(app, changes.invalidations(account_id));
+    res.map(|_| ())
 }
 
 /// emit every collected invalidation, a failed emit only stales the frontend cache

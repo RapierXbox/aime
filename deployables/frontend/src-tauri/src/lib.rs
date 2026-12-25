@@ -57,16 +57,6 @@ pub enum InvalidateEvent {
     DraftsChanged { account_id: String },
 }
 
-impl InvalidateEvent {
-    /// push `self` unless already present
-    // ponytail: linear search, fine for the handful of events a sync produces
-    pub fn add_to(self, events: &mut Vec<InvalidateEvent>) {
-        if !events.contains(&self) {
-            events.push(self);
-        }
-    }
-}
-
 fn command_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         // Then register them (separated by a comma)
@@ -208,41 +198,8 @@ impl Type for IpcEcoString {
 
 #[cfg(test)]
 mod tests {
-    use super::InvalidateEvent;
-
     #[test]
     fn export_bindings() {
         super::command_builder().export(specta_typescript::Typescript::default(), concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts")).unwrap();
-    }
-
-    #[test]
-    fn invalidate_event_add_to_dedups() {
-        let mut events = vec![];
-        InvalidateEvent::Accounts.add_to(&mut events);
-        InvalidateEvent::Accounts.add_to(&mut events);
-        InvalidateEvent::ListMessages {
-            account_id: "1".into(),
-        }
-        .add_to(&mut events);
-        InvalidateEvent::ListMessages {
-            account_id: "2".into(),
-        }
-        .add_to(&mut events);
-        InvalidateEvent::ListMessages {
-            account_id: "1".into(),
-        }
-        .add_to(&mut events);
-        assert_eq!(
-            events,
-            vec![
-                InvalidateEvent::Accounts,
-                InvalidateEvent::ListMessages {
-                    account_id: "1".into()
-                },
-                InvalidateEvent::ListMessages {
-                    account_id: "2".into()
-                },
-            ]
-        );
     }
 }

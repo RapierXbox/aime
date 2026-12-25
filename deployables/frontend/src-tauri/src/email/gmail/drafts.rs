@@ -376,7 +376,7 @@ impl GmailClient {
             .doit()
             .await?;
         self.repo
-            .insert_skeleton_messages(&[message.clone()])
+            .insert_skeleton_messages(&[message.clone().try_into()?])
             .await?;
         self.repo
             .backfill_message(Self::parse_message(message)?)

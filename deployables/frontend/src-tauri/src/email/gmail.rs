@@ -36,7 +36,7 @@ mod drafts;
 pub mod mock;
 pub mod repo;
 mod retry;
-mod sync;
+pub mod sync;
 
 pub struct GmailClient {
     client: GmailApiClient,
@@ -44,6 +44,8 @@ pub struct GmailClient {
     email_addr: String,
     repo: GmailRepo,
     quota: retry::Quota,
+    /// held while a sync runs
+    sync_lock: tokio::sync::Mutex<()>,
     pub(super) draft_store: crate::email::drafts::store::Store,
     pub(super) draft_lock: tokio::sync::Mutex<()>,
 }
@@ -74,6 +76,7 @@ impl GmailClient {
             email_addr,
             repo: GmailRepo::new(db_pool.clone(), account_id),
             quota: retry::Quota::new(),
+            sync_lock: tokio::sync::Mutex::new(()),
             draft_store: crate::email::drafts::store::Store(db_pool),
             draft_lock: tokio::sync::Mutex::new(()),
         }
@@ -392,19 +395,6 @@ impl GmailApiError {
         } else {
             Self::Failure(status)
         }
-    }
-
-    /// True if every other request of this account would fail the same way,
-    /// as opposed to a problem with a single message.
-    fn is_recurring_err(&self) -> bool {
-        matches!(
-            self,
-            Self::HttpError
-                | Self::RateLimited
-                | Self::DailyLimitExceeded
-                | Self::MissingToken
-                | Self::Failure(401 | 403)
-        )
     }
 }
 

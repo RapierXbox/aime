@@ -1,172 +1,84 @@
-use google_gmail1::api::{History, ListHistoryResponse};
-use google_gmail1::hyper;
-use log::{error, info, warn};
+use google_gmail1::api::ListHistoryResponse;
+use log::info;
 
-use crate::email::repo::HistoryID;
+use crate::email::gmail::repo::HistoryChange;
 use crate::email::repo::NeedsCacheInvalidate;
-use crate::{jobs::UpdateChannel, AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError, ProgressReporter};
 
 use super::GmailClient;
 
+/// Everything that happened in the mailbox since a cursor.
+struct MailboxHistory {
+    changes: Vec<HistoryChange>,
+    /// where the next partial sync starts
+    next_start: u64,
+}
+
 impl GmailClient {
+    /// Applies the changes since `start`. Gmail answers 404 when it no longer has that history.
     pub(super) async fn partial_sync(
         &self,
-        start_history_id: u64,
+        start: u64,
         updates: UpdateChannel,
-    ) -> Result<Vec<InvalidateEvent>, AppError> {
-        // first invalidate the sync cursor to avoid failed syncs messing up data
-        self.repo
-            .set_account_config_sync_cursor(HistoryID::KnownStale)
-            .await?;
+    ) -> Result<NeedsCacheInvalidate, AppError> {
+        updates.report_message("Loading changes".into());
+        let history = self.fetch_history(start, &updates).await?;
+        info!(
+            "history of account_id={}: {} changes from {start} to {}",
+            self.account_id,
+            history.changes.len(),
+            history.next_start
+        );
 
-        updates.report_message("Applying History Changes".into());
-        updates.report(Progress::Update {
-            completed: 1,
-            out_of: Some(4),
-        });
+        let applied = self.repo.apply_history(history.changes).await?;
+        let loaded = self.backfill_messages(&updates).await?;
 
-        let res = self
+        self.repo.commit_history_id(history.next_start).await?;
+        Ok(applied | loaded)
+    }
+
+    /// Loads all pages before anything is applied, so unusable history changes nothing.
+    async fn fetch_history(
+        &self,
+        start: u64,
+        updates: &UpdateChannel,
+    ) -> Result<MailboxHistory, AppError> {
+        let first = self.history_page(start, None, updates).await?;
+        // later pages may already report a newer id, whose changes the first page doesn't have
+        let next_start = first.history_id.ok_or(AppError::GmailResponseIncomplete)?;
+
+        let mut changes = HistoryChange::parse_all(first.history.unwrap_or_default())?;
+        let mut page_token = first.next_page_token;
+        while let Some(token) = page_token {
+            // `history` is absent when a page has no changes
+            let page = self.history_page(start, Some(&token), updates).await?;
+            changes.extend(HistoryChange::parse_all(page.history.unwrap_or_default())?);
+            page_token = page.next_page_token;
+        }
+
+        Ok(MailboxHistory {
+            changes,
+            next_start,
+        })
+    }
+
+    async fn history_page(
+        &self,
+        start: u64,
+        page_token: Option<&str>,
+        updates: &UpdateChannel,
+    ) -> Result<ListHistoryResponse, AppError> {
+        let mut backoff = self.quota.retrying(Some(updates)).await;
+        let mut call = self
             .client
             .users()
             .history_list("me")
-            .start_history_id(start_history_id)
-            .delegate(&mut self.quota.retrying(Some(&updates)).await)
-            .doit()
-            .await;
-
-        updates.report(Progress::Update {
-            completed: 2,
-            out_of: Some(4),
-        });
-
-        let (mut events, history_id_new) = match res {
-            Err(e) => match e {
-                // on 404, we need to perform a full_sync
-                google_gmail1::Error::Failure(res)
-                    if res.status() == hyper::StatusCode::NOT_FOUND =>
-                {
-                    warn!("got a 404 {res:?} on users.history.list. Performing full sync");
-                    return Err(AppError::GmailResponseIncomplete);
-                }
-                _ => return Err(e.into()),
-            },
-
-            // no updates since the last sync
-            Ok((
-                _,
-                ListHistoryResponse {
-                    history: None,
-                    history_id: Some(history_id_new),
-                    ..
-                },
-            )) => {
-                updates.report(Progress::Update {
-                    completed: 3,
-                    out_of: Some(3),
-                });
-
-                info!("got empty history list, completing!");
-                (vec![], history_id_new)
-            }
-
-            // got some history, apply it
-            Ok((
-                _,
-                ListHistoryResponse {
-                    history: Some(history),
-                    history_id: Some(history_id_new),
-                    next_page_token,
-                    ..
-                },
-            )) => {
-                let events = self
-                    .apply_partial_sync_history(
-                        start_history_id,
-                        updates.clone(),
-                        history,
-                        history_id_new,
-                        next_page_token,
-                    )
-                    .await?;
-                (events, history_id_new)
-            }
-
-            Ok((d, r)) => {
-                error!("got messages.list response, didnt match correctly! r={r:#?}");
-                return Err(AppError::GmailResponseIncomplete);
-            }
-        };
-
-        // the added messages need to be loaded; also retries skeletons left over from earlier failures
-        // ponytail: a permanently unparseable message retries on every sync; add a failure counter or backoff once that shows up in logs
-        updates.report_message("Loading Emails".into());
-        let status = self
-            .backfill_messages(self.repo.stream_message_skeletons().await?, updates)
-            .await?;
-        self.add_message_events(status, &mut events);
-
-        // single cursor commit, only after everything above succeeded
-        self.repo
-            .set_account_config_sync_cursor(HistoryID::LastSynced(history_id_new.to_string()))
-            .await?;
-
-        Ok(events)
-    }
-
-    async fn apply_partial_sync_history(
-        &self,
-        start_history_id: u64,
-        updates: UpdateChannel,
-        history: Vec<History>,
-        history_id_new: u64,
-        next_page_token: Option<String>,
-    ) -> Result<Vec<InvalidateEvent>, AppError> {
-        let mut events = Vec::new();
-
-        // update the history we already have
-        let status = self.repo.apply_history(history, updates.clone()).await?;
-        self.add_message_events(status, &mut events);
-        // next up, check if there are more pages to fetch
-
-        let mut running_page_token = next_page_token;
-        while let Some(ref token) = running_page_token {
-            info!(
-                "incr sync res_history_id={history_id_new}, target={start_history_id} page 1 done"
-            );
-
-            let (_, res) = self
-                .client
-                .users()
-                .history_list("me")
-                .page_token(token)
-                // use the history_id from the request response
-                .start_history_id(start_history_id)
-                .delegate(&mut self.quota.retrying(Some(&updates)).await)
-                .doit()
-                .await?;
-
-            match res {
-                ListHistoryResponse {
-                    history: Some(paged_history),
-                    next_page_token,
-                    ..
-                } => {
-                    let status = self
-                        .repo
-                        .apply_history(paged_history, updates.clone())
-                        .await?;
-                    self.add_message_events(status, &mut events);
-                    running_page_token = next_page_token;
-                }
-
-                ListHistoryResponse { history: None, .. } => break,
-
-                _ => return Err(AppError::GmailResponseIncomplete),
-            }
+            .start_history_id(start)
+            .delegate(&mut backoff);
+        if let Some(token) = page_token {
+            call = call.page_token(token);
         }
-
-        info!("finished applying history to {history_id_new}");
-
-        Ok(events)
+        let (_, res) = call.doit().await?;
+        Ok(res)
     }
 }

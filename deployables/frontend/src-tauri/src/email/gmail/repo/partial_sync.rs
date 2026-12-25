@@ -1,207 +1,137 @@
-use google_gmail1::api::{
-    History, HistoryLabelAdded, HistoryLabelRemoved, HistoryMessageAdded, HistoryMessageDeleted,
-};
-use log::{error, info};
-use serde::{Deserialize, Serialize};
-use specta::Type;
-use sqlx::{Connection, Executor, Sqlite, Transaction};
+use google_gmail1::api::History;
 
-use crate::email::repo::NeedsCacheInvalidate;
-use crate::{jobs::UpdateChannel, AppError, Progress, ProgressReporter};
+use crate::email::repo::{MessageRef, MissingField, NeedsCacheInvalidate};
+use crate::AppError;
+
+/// One change of the mailbox, from users.history.list.
+#[derive(Debug, PartialEq)]
+pub enum HistoryChange {
+    MessageAdded(MessageRef),
+    LabelsAdded { msg_id: String, labels: Vec<String> },
+    LabelsRemoved { msg_id: String, labels: Vec<String> },
+    MessageDeleted { msg_id: String },
+}
+
+impl HistoryChange {
+    /// Flattens the records, in the order the changes have to be applied.
+    /// Fails if any change is unclear, because skipping it would leave the mailbox wrong for good.
+    pub fn parse_all(history: Vec<History>) -> Result<Vec<Self>, MissingField> {
+        let mut changes = Vec::new();
+        for record in history {
+            for added in record.messages_added.into_iter().flatten() {
+                changes.push(Self::MessageAdded(message_ref(added.message)?));
+            }
+            for added in record.labels_added.into_iter().flatten() {
+                changes.push(Self::LabelsAdded {
+                    msg_id: message_ref(added.message)?.id,
+                    labels: added.label_ids.ok_or(MissingField::LabelIds)?,
+                });
+            }
+            for removed in record.labels_removed.into_iter().flatten() {
+                changes.push(Self::LabelsRemoved {
+                    msg_id: message_ref(removed.message)?.id,
+                    labels: removed.label_ids.ok_or(MissingField::LabelIds)?,
+                });
+            }
+            for deleted in record.messages_deleted.into_iter().flatten() {
+                changes.push(Self::MessageDeleted {
+                    msg_id: message_ref(deleted.message)?.id,
+                });
+            }
+        }
+        Ok(changes)
+    }
+}
+
+fn message_ref(message: Option<google_gmail1::api::Message>) -> Result<MessageRef, MissingField> {
+    message.ok_or(MissingField::MsgId)?.try_into()
+}
 
 impl super::GmailRepo {
+    /// Applies all changes or none. Applying them again has no effect.
     pub async fn apply_history(
         &self,
-        history: Vec<History>,
-        updates: UpdateChannel,
+        changes: Vec<HistoryChange>,
     ) -> Result<NeedsCacheInvalidate, AppError> {
-        // TODO: error handling: this probably shouldnt propagate errors
         let mut tx = self.db_pool.begin().await?;
-        let len = history.len() as u64;
+        let mut changed_rows = 0;
 
-        for (i, h) in history.into_iter().enumerate() {
-            updates.report(Progress::Update {
-                completed: i as u64 + 1,
-                out_of: Some(len),
-            });
-
-            if let History {
-                labels_added: Some(added),
-                ..
-            } = h
-            {
-                self.apply_history_labels_added(&mut tx, added).await?;
-            }
-
-            if let History {
-                messages_added: Some(added),
-                ..
-            } = h
-            {
-                self.apply_history_messages_added(&mut tx, added).await?;
-            }
-
-            if let History {
-                messages_deleted: Some(del),
-                ..
-            } = h
-            {
-                self.apply_history_messages_deleted(&mut tx, del).await?;
-            }
-
-            if let History {
-                labels_removed: Some(rem),
-                ..
-            } = h
-            {
-                self.apply_history_labels_removed(&mut tx, rem).await?;
+        for change in changes {
+            match change {
+                HistoryChange::MessageAdded(message) => {
+                    changed_rows +=
+                        Self::insert_skeleton(self.account_id, &message, &mut *tx).await?;
+                }
+                HistoryChange::LabelsAdded { msg_id, labels } => {
+                    for label in labels {
+                        // Only for downloaded messages: a skeleton gets its labels with its
+                        // content, and a message we don't have is deleted later in the history.
+                        changed_rows += sqlx::query!(
+                            "INSERT INTO message_has_label (account_id, provider_msg_id, label_id)
+                             SELECT account_id, provider_msg_id, ? FROM messages
+                             WHERE account_id = ? AND provider_msg_id = ? AND internal_date IS NOT NULL
+                             ON CONFLICT DO NOTHING",
+                            label,
+                            self.account_id,
+                            msg_id
+                        )
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected();
+                    }
+                }
+                HistoryChange::LabelsRemoved { msg_id, labels } => {
+                    for label in labels {
+                        changed_rows += sqlx::query!(
+                            "DELETE FROM message_has_label WHERE account_id = ? AND provider_msg_id = ? AND label_id = ?",
+                            self.account_id,
+                            msg_id,
+                            label
+                        )
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected();
+                    }
+                }
+                HistoryChange::MessageDeleted { msg_id } => {
+                    changed_rows += sqlx::query!(
+                        "DELETE FROM messages WHERE account_id = ? AND provider_msg_id = ?",
+                        self.account_id,
+                        msg_id,
+                    )
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                }
             }
         }
 
         tx.commit().await?;
-
-        // ponytail: any history entry counts as a change, count rows_affected if this over-invalidates
-        Ok(if len > 0 {
-            NeedsCacheInvalidate::Yes
-        } else {
-            NeedsCacheInvalidate::No
-        })
-    }
-
-    async fn apply_history_labels_removed(
-        &self,
-        tx: &mut Transaction<'_, Sqlite>,
-        rem: Vec<HistoryLabelRemoved>,
-    ) -> Result<(), AppError> {
-        Ok(for msg in rem {
-            let HistoryLabelRemoved {
-                label_ids: Some(label_ids),
-                message:
-                    Some(google_gmail1::api::Message {
-                        id: Some(msg_id), ..
-                    }),
-            } = msg
-            else {
-                info!(
-                    "in partial sync in message added missing field (req: id, thread_id): {msg:?}"
-                );
-                continue;
-            };
-
-            for label_id in label_ids {
-                sqlx::query!(
-                "DELETE FROM message_has_label WHERE account_id = ? AND provider_msg_id = ? AND label_id = ?",
-                self.account_id,
-                msg_id,
-                label_id
-             )
-            .execute(&mut **tx)
-            .await?;
-            }
-        })
-    }
-
-    async fn apply_history_labels_added(
-        &self,
-        tx: &mut Transaction<'_, Sqlite>,
-        added: Vec<HistoryLabelAdded>,
-    ) -> Result<(), AppError> {
-        Ok(for l in added {
-            let HistoryLabelAdded {
-                label_ids: Some(ids),
-                message:
-                    Some(google_gmail1::api::Message {
-                        id: Some(msg_id), ..
-                    }),
-            } = l
-            else {
-                info!("in partial sync in labels added: missing fields {l:?}");
-                continue;
-            };
-
-            for label_id in ids {
-                sqlx::query!(
-                "INSERT INTO message_has_label (account_id, provider_msg_id, label_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                self.account_id,
-                msg_id,
-                label_id
-            ).execute(&mut **tx).await?;
-            }
-        })
-    }
-
-    async fn apply_history_messages_added(
-        &self,
-        tx: &mut Transaction<'_, Sqlite>,
-        added: Vec<HistoryMessageAdded>,
-    ) -> Result<(), AppError> {
-        Ok(for msg in added {
-            let HistoryMessageAdded {
-                message:
-                    Some(google_gmail1::api::Message {
-                        id: Some(msg_id),
-                        thread_id: Some(thread_id),
-                        ..
-                    }),
-            } = msg
-            else {
-                info!(
-                    "in partial sync in message added missing field (req: id, thread_id): {msg:?}"
-                );
-                continue;
-            };
-
-            sqlx::query!(
-                "INSERT INTO messages (account_id, provider_msg_id, thread_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                self.account_id,
-                msg_id,
-                thread_id
-            )
-            .execute(&mut **tx)
-            .await?;
-        })
-    }
-
-    async fn apply_history_messages_deleted(
-        &self,
-        tx: &mut Transaction<'_, Sqlite>,
-        del: Vec<HistoryMessageDeleted>,
-    ) -> Result<(), AppError> {
-        Ok(for msg in del {
-            let HistoryMessageDeleted {
-                message:
-                    Some(google_gmail1::api::Message {
-                        id: Some(msg_id), ..
-                    }),
-            } = msg
-            else {
-                info!("in partial sync in message added missing field (req: id): {msg:?}");
-                continue;
-            };
-
-            sqlx::query!(
-                "DELETE FROM messages WHERE account_id = ? AND provider_msg_id = ?",
-                self.account_id,
-                msg_id,
-            )
-            .execute(&mut **tx)
-            .await?;
-        })
+        Ok((changed_rows > 0).into())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use google_gmail1::api::{
+        HistoryLabelAdded, HistoryMessageAdded, HistoryMessageDeleted, Message,
+    };
 
     #[test]
-    fn apply_history_labels_added() {}
-
-    #[test]
-    fn apply_history_labels_removed() {}
-
-    #[test]
-    fn apply_history_messages_added() {}
+    fn unclear_history_is_an_error() {
+        let record = History {
+            labels_added: Some(vec![HistoryLabelAdded {
+                label_ids: Some(vec!["INBOX".into()]),
+                message: Some(Message::default()),
+            }]),
+            ..Default::default()
+        };
+        assert!(matches!(
+            HistoryChange::parse_all(vec![record]),
+            Err(MissingField::MsgId)
+        ));
+    }
 
     #[tokio::test]
     async fn draft_replacement_history_does_not_delete_the_local_draft() {
@@ -227,23 +157,23 @@ mod tests {
         store.insert(&draft).await.unwrap();
         let repo = super::super::GmailRepo::new(pool.clone(), 1);
         repo.apply_history(
-            vec![History {
+            HistoryChange::parse_all(vec![History {
                 messages_deleted: Some(vec![HistoryMessageDeleted {
-                    message: Some(google_gmail1::api::Message {
+                    message: Some(Message {
                         id: Some("old".into()),
                         ..Default::default()
                     }),
                 }]),
                 messages_added: Some(vec![HistoryMessageAdded {
-                    message: Some(google_gmail1::api::Message {
+                    message: Some(Message {
                         id: Some("new".into()),
                         thread_id: Some("thread".into()),
                         ..Default::default()
                     }),
                 }]),
                 ..Default::default()
-            }],
-            UpdateChannel::default(),
+            }])
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -255,7 +185,4 @@ mod tests {
                 .unwrap();
         assert_eq!(ids, ["new"]);
     }
-
-    #[test]
-    fn apply_history_skips_entry_missing_required_fields() {}
 }

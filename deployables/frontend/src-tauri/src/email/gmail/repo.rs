@@ -5,9 +5,6 @@ use std::{
 };
 
 use futures::StreamExt;
-use google_gmail1::api::{
-    History, HistoryLabelAdded, HistoryLabelRemoved, HistoryMessageAdded, HistoryMessageDeleted,
-};
 use log::{error, info};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -17,7 +14,7 @@ use tauri::{ipc::Channel, utils::mime_type::MimeType};
 use crate::{
     email::{
         repo::{
-            AccountConfig, HistoryID, Label, Message, MessageContents, MessageSkeleton,
+            AccountConfig, HistoryID, Label, Message, MessageContents, MessageRef, MessageSkeleton,
             NeedsCacheInvalidate,
         },
         MailBox,
@@ -43,6 +40,7 @@ pub struct GmailRepo {
 }
 
 mod partial_sync;
+pub use partial_sync::HistoryChange;
 
 impl GmailRepo {
     pub fn new(db_pool: DbPool, account_id: i64) -> GmailRepo {
@@ -53,7 +51,7 @@ impl GmailRepo {
     }
 
     pub async fn add_label(&self, label: Label) -> Result<NeedsCacheInvalidate, crate::AppError> {
-        sqlx::query!(
+        let result = sqlx::query!(
             "INSERT INTO labels (account_id, id, name, message_list_visibility, label_list_visibility, type)
                 VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (account_id, id) DO NOTHING
@@ -66,57 +64,35 @@ impl GmailRepo {
             label.type_
         )
         .execute(&self.db_pool)
-        .await
-        .map(|r| match r.rows_affected() {
-            0 => NeedsCacheInvalidate::No,
-            1 => NeedsCacheInvalidate::Yes,
-            _ => unreachable!(),
-        })
-        .map_err(|e| {
-            error!("in add_label: db returned error {e:?}");
-            crate::AppError::Sqlx(e.into())
-        })
+        .await?;
+        Ok((result.rows_affected() > 0).into())
     }
 
-    /// Insert message skeletons
-    pub async fn insert_skeleton_messages(
-        &self,
-        msgs: &[google_gmail1::api::Message],
-    ) -> Result<(), AppError> {
+    /// Remember messages that still have to be downloaded. Known ones are left alone.
+    pub async fn insert_skeleton_messages(&self, msgs: &[MessageRef]) -> Result<(), AppError> {
         let mut tx = self.db_pool.begin().await?;
-
         for msg in msgs {
-            match msg {
-                google_gmail1::api::Message {
-                    id: Some(msg_id),
-                    thread_id: Some(thread_id),
-                    ..
-                } => {
-                    let _ = sqlx::query!(
-                    // TODO update labels?
-                        "INSERT INTO messages (account_id, provider_msg_id, thread_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                        self.account_id,
-                        msg_id,
-                        thread_id,
-                    )
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| {
-                        error!("failed to insert skeleton msg: {e:?}");
-                        AppError::Sqlx(e.into())
-                    })
-                    .map(|_| ());
-                }
-
-                _ => {
-                    error!("skipped inserting skeleton_msg into db: {msg:?}");
-                }
-            };
+            Self::insert_skeleton(self.account_id, msg, &mut *tx).await?;
         }
-
         tx.commit().await?;
-
         Ok(())
+    }
+
+    /// Returns the number of new rows.
+    async fn insert_skeleton(
+        account_id: i64,
+        msg: &MessageRef,
+        tx: impl Executor<'_, Database = Sqlite>,
+    ) -> Result<u64, AppError> {
+        Ok(sqlx::query!(
+            "INSERT INTO messages (account_id, provider_msg_id, thread_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+            account_id,
+            msg.id,
+            msg.thread_id,
+        )
+        .execute(tx)
+        .await?
+        .rows_affected())
     }
 
     /// Messages that were listed but never hydrated (`internal_date IS NULL`).
@@ -131,12 +107,7 @@ impl GmailRepo {
             self.account_id
         )
         .fetch_one(&self.db_pool)
-        .await
-        .map(|c| c as u64)
-        .map_err(|e| {
-            error!("failed to count message skeletons: {e:?}");
-            AppError::Sqlx(e.into())
-        })?;
+        .await? as u64;
 
         let stream = sqlx::query!(
             r#"SELECT provider_msg_id
@@ -194,11 +165,7 @@ impl GmailRepo {
             msg.provider_msg_id,
         )
         .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            error!("failed to backfill message row: {e:?}");
-            AppError::Sqlx(e.into())
-        })?;
+        .await?;
 
         if msg.metadata_loaded {
             let metadata = serde_json::json!({
@@ -261,91 +228,50 @@ impl GmailRepo {
             contents.body
         )
         .execute(tx)
-        .await
-        .map_err(|e| {
-            error!("failed to insert message contents: {e:?}");
-            AppError::Sqlx(e.into())
-        })
-        .map(|_| ())
+        .await?;
+        Ok(())
     }
 
     pub async fn get_account_config(&self) -> Result<AccountConfig, AppError> {
-        sqlx::query!(
-            "SELECT account_config FROM email_accounts WHERE id = ? LIMIT 1",
-            self.account_id
+        Self::read_account_config(self.account_id, &self.db_pool).await
+    }
+
+    async fn read_account_config(
+        account_id: i64,
+        db: impl Executor<'_, Database = Sqlite>,
+    ) -> Result<AccountConfig, AppError> {
+        let row = sqlx::query!(
+            "SELECT account_config FROM email_accounts WHERE id = ?",
+            account_id
         )
-        .fetch_one(&self.db_pool)
-        .await
-        .map_err(|e| {
-            error!("failed to read account config: {e:?}");
-            AppError::Sqlx(e.into())
-        })
-        .and_then(|it| {
-            serde_json::from_str(&it.account_config).map_err(|e| {
-                error!("failed to parse account config: {e:?}");
-                AppError::from(e)
-            })
+        .fetch_one(db)
+        .await?;
+        serde_json::from_str(&row.account_config).map_err(|e| {
+            error!("failed to parse account config: {e:?}");
+            e.into()
         })
     }
 
-    pub async fn set_account_config(&self, config: &AccountConfig) -> Result<(), AppError> {
-        let str = serde_json::to_string(config).map_err(|e| {
-            error!("failed to serialize account config: {e:?}");
-            AppError::from(e)
-        })?;
-
-        sqlx::query!(
-            "UPDATE email_accounts SET account_config = ? WHERE id = ?",
-            str,
-            self.account_id
-        )
-        .execute(&self.db_pool)
-        .await
-        .map_err(|e| {
-            error!("failed to write account config: {e:?}");
-            AppError::Sqlx(e.into())
-        })
-        .map(|_| ())
-    }
-
-    // update the sync cursor for the account config to `to`
-    pub async fn set_account_config_sync_cursor(&self, to: HistoryID) -> Result<(), AppError> {
+    /// Everything up to `history_id` is stored now, the next partial sync starts there.
+    pub async fn commit_history_id(&self, history_id: u64) -> Result<(), AppError> {
         let mut tx = self.db_pool.begin().await?;
 
-        let acc = sqlx::query!(
-            "SELECT account_config FROM email_accounts WHERE id = ?",
-            self.account_id
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-
-        let config = serde_json::from_str::<AccountConfig>(&acc.account_config).map_err(|e| {
-            error!("failed to parse account config: {e:?}");
-            AppError::from(e)
-        })?;
-
-        let new_config = match config {
-            AccountConfig::Gmail { history_id, scopes } => AccountConfig::Gmail {
-                history_id: to,
+        let config = match Self::read_account_config(self.account_id, &mut *tx).await? {
+            AccountConfig::Gmail { scopes, .. } => AccountConfig::Gmail {
+                history_id: HistoryID::LastSynced(history_id),
                 scopes,
             },
         };
-
-        let new_config_json = serde_json::to_string(&new_config).map_err(|e| {
-            error!("failed to serialize account config: {e:?}");
-            AppError::from(e)
-        })?;
-
+        let config = serde_json::to_string(&config)?;
         sqlx::query!(
             "UPDATE email_accounts SET account_config = ? WHERE id = ?",
-            new_config_json,
+            config,
             self.account_id
         )
         .execute(&mut *tx)
         .await?;
 
         tx.commit().await?;
-
         Ok(())
     }
 
@@ -379,11 +305,7 @@ impl GmailRepo {
 
         tx.commit().await?;
 
-        Ok(if deleted {
-            NeedsCacheInvalidate::Yes
-        } else {
-            NeedsCacheInvalidate::No
-        })
+        Ok(deleted.into())
     }
 
     pub async fn label_ids(&self) -> Result<Vec<String>, AppError> {
@@ -443,11 +365,7 @@ impl GmailRepo {
 
         tx.commit().await?;
 
-        Ok(if changed > 0 {
-            NeedsCacheInvalidate::Yes
-        } else {
-            NeedsCacheInvalidate::No
-        })
+        Ok((changed > 0).into())
     }
 
     const PAGE_SIZE: u32 = 100;

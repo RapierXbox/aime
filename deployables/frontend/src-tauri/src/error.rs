@@ -46,7 +46,13 @@ pub enum SqlxError {
 }
 
 impl From<sqlx::Error> for AppError {
+    /// Logs the error, since [`SqlxError`] drops its details.
+    #[track_caller]
     fn from(value: sqlx::Error) -> Self {
+        error!(
+            "database error at {}: {value:?}",
+            std::panic::Location::caller()
+        );
         SqlxError::from(value).into()
     }
 }
