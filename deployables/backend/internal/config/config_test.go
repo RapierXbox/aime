@@ -12,7 +12,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second {
+	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second || c.BackupAccountGB != 5 {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 }
@@ -25,6 +25,7 @@ func TestBadValuesStopTheStart(t *testing.T) {
 		{"BACKUP_MAX_VERSIONS", "-1"},
 		{"BACKUP_TIMEOUT", "30"},
 		{"BACKUP_CONCURRENCY", "many"},
+		{"BACKUP_ACCOUNT_CAP_GB", "-1"},
 		{"BACKUP_TOTAL_CAP_GB", "-1"},
 		{"AUTH_CONCURRENCY", "0"},
 		{"INFER_CONCURRENCY", "0"},

@@ -64,6 +64,7 @@ const setBackups = (...backups: Partial<Backup>[]) =>
         ...backup,
       })),
       storage_used_bytes: 2_500_000 * backups.length,
+      storage_limit_bytes: 5 * 2 ** 30,
     }),
   );
 
@@ -187,6 +188,7 @@ it("says why a backup did not work", async () => {
   for (const [error, message] of [
     [{ kind: "OutOfCredits" }, /no credits/],
     [{ kind: "BackupLimit" }, /Delete an old one first/],
+    [{ kind: "AccountFull" }, /Delete an older backup, then back up again/],
     [{ kind: "BackupTooBig" }, /larger than the aime server allows/],
     [{ kind: "ServerFull" }, /no space left/],
     [{ kind: "RateLimited", retry_after_secs: 30 }, /in 30s/],
@@ -212,6 +214,36 @@ it("offers only backups that this device can open", async () => {
 
   await click("Download");
   expect(commands.backupRestore).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+it("asks another question before the only usable backup is deleted", async () => {
+  setStatus({ enabled: true });
+  setBackups({}, { problem: "OtherKey" });
+  show();
+  const [only, other] = await screen.findAllByRole("button", {
+    name: "Delete",
+  });
+  expect(screen.getByText(/5 MB of 5[.,]4 GB used/)).toBeTruthy();
+
+  fireEvent.click(other);
+  expect(screen.queryByText(/the only backup/)).toBeNull();
+  fireEvent.click(only);
+  expect(screen.getByText(/the only backup/)).toBeTruthy();
+  expect(commands.backupDelete).not.toHaveBeenCalled();
+});
+
+it("shows the space without a limit when there is none", async () => {
+  vi.mocked(commands.backupList).mockResolvedValue(
+    ok({
+      backups: [
+        { id: 1, created_at: 1, size_bytes: 1_500_000_000, problem: null },
+      ],
+      storage_used_bytes: 1_500_000_000,
+      storage_limit_bytes: null,
+    }),
+  );
+  show();
+  expect(await screen.findByText(/1[.,]5 GB in total/)).toBeTruthy();
 });
 
 it("restores a downloaded backup only after asking", async () => {

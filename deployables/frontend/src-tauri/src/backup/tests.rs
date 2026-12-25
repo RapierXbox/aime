@@ -53,8 +53,16 @@ struct Stored {
     backups: Vec<(ServerBackup, Vec<u8>)>,
     versions: i64,
     downloads: u32,
+    /// in bytes, for all backups together
+    limit: Option<i64>,
     /// answers the next upload or download with this instead
     fail_next: Option<AimeError>,
+}
+
+impl Stored {
+    fn used(&self) -> i64 {
+        self.backups.iter().map(|it| it.0.size_bytes).sum()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -67,7 +75,8 @@ impl BackupServer for Server {
         Ok(ServerBackups {
             backups: stored.backups.iter().rev().map(|it| it.0.clone()).collect(),
             next_version: stored.versions + 1,
-            storage_used_bytes: stored.backups.iter().map(|it| it.0.size_bytes).sum(),
+            storage_used_bytes: stored.used(),
+            storage_limit_bytes: stored.limit,
         })
     }
 
@@ -80,6 +89,10 @@ impl BackupServer for Server {
             return Err(AimeError::BackupConflict);
         }
         let blob = fs::read(&backup.file).unwrap();
+        let used = stored.used() + blob.len() as i64;
+        if stored.limit.is_some_and(|limit| used > limit) {
+            return Err(AimeError::AccountFull);
+        }
         progress(blob.len() as u64);
         stored.versions += 1;
         let backup = ServerBackup {
@@ -501,6 +514,28 @@ async fn an_interrupted_transfer_leaves_nothing_behind() {
     assert_eq!(laptop.mails().await, ["hello"]);
     laptop.backups.create().await.unwrap();
     laptop.backups.restore(laptop.newest().await).await.unwrap();
+}
+
+/// The app never makes room on its own, the old backup may be the only good one
+#[tokio::test]
+async fn a_full_account_goes_on_once_the_user_deletes_a_backup() {
+    let (server, laptop, _) = one_backup().await;
+    let limit = {
+        let mut stored = server.0.lock().unwrap();
+        let limit = stored.used() * 3 / 2;
+        stored.limit = Some(limit);
+        limit
+    };
+    let old = laptop.newest().await;
+    assert_eq!(laptop.backups.create().await, Err(AimeError::AccountFull));
+    let list = laptop.backups.list().await.unwrap();
+    assert_eq!(list.storage_limit_bytes, Some(limit));
+    assert_eq!(list.backups.len(), 1);
+    laptop.backups.restore(old).await.unwrap();
+
+    laptop.backups.delete(old).await.unwrap();
+    laptop.backups.create().await.unwrap();
+    assert_ne!(laptop.newest().await, old);
 }
 
 #[tokio::test]

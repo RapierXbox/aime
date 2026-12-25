@@ -57,6 +57,8 @@ pub struct ServerBackups {
     /// the number the next upload has to be encrypted for
     pub next_version: i64,
     pub storage_used_bytes: i64,
+    /// for all backups together, not there if the server has no limit
+    pub storage_limit_bytes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -150,6 +152,9 @@ pub struct BackupList {
     backups: Vec<Backup>,
     #[specta(type = Number)]
     storage_used_bytes: i64,
+    /// null if there is no limit
+    #[specta(type = Option<Number>)]
+    storage_limit_bytes: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -343,6 +348,7 @@ impl Backups {
         Ok(BackupList {
             backups: backups.collect(),
             storage_used_bytes: list.storage_used_bytes,
+            storage_limit_bytes: list.storage_limit_bytes,
         })
     }
 
