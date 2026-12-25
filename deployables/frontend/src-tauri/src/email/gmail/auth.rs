@@ -357,7 +357,8 @@ async fn oauth2_flow(http_client: reqwest::Client) -> Result<TempAuth, crate::Ap
         gmail::GmailError::OauthRedirect
     })?;
 
-    info!("first line oauth2 redirect response got={}", buf);
+    // the line carries the authorization code, so it stays out of the log
+    info!("got the oauth2 redirect");
     // respond with a 200 OK
     reader
         .into_inner() // respond with a small html page
@@ -368,29 +369,7 @@ async fn oauth2_flow(http_client: reqwest::Client) -> Result<TempAuth, crate::Ap
             gmail::GmailError::OauthHttpResp
         })?;
 
-    // now in buf: "GET /?state=...&iss=...&code=...&scope=... HTTP/1.1"
-    let endpoint = buf
-        .split_whitespace()
-        .nth(1)
-        .expect("TODO http redirect wrong form");
-
-    let url_str = format!("http://localhost{endpoint}");
-    let url = Url::parse(&url_str).expect("TODO redirect URL wrong form, parse error");
-    let query_params = url.query_pairs().collect::<HashMap<_, _>>();
-    let state = query_params
-        .get("state")
-        .map(|s| CsrfToken::new(s.to_string()))
-        .expect("TODO Redirect URL missing state param");
-
-    let code = query_params
-        .get("code")
-        .map(|c| AuthorizationCode::new(c.to_string()))
-        .expect("TODO Redirect URL missing code param");
-
-    // this uses feature `timing-resistant-secret-traits` to compare `state` with `csrf_token` in a timing-resistant way
-    if state != csrf_token {
-        return Err(crate::AppError::OAuth);
-    }
+    let code = parse_redirect(&buf, &csrf_token)?;
 
     let c = client
         .exchange_code(code)
@@ -428,6 +407,36 @@ async fn oauth2_flow(http_client: reqwest::Client) -> Result<TempAuth, crate::Ap
         client,
         http_client,
     })
+}
+
+/// reads the code out of the first line of the redirect,
+/// "GET /?state=...&iss=...&code=...&scope=... HTTP/1.1"
+fn parse_redirect(
+    line: &str,
+    csrf_token: &CsrfToken,
+) -> Result<AuthorizationCode, crate::AppError> {
+    let endpoint = line
+        .split_whitespace()
+        .nth(1)
+        .ok_or(crate::AppError::OAuth)?;
+    let url =
+        Url::parse(&format!("http://localhost{endpoint}")).map_err(|_| crate::AppError::OAuth)?;
+    let query_params = url.query_pairs().collect::<HashMap<_, _>>();
+
+    let state = query_params
+        .get("state")
+        .map(|s| CsrfToken::new(s.to_string()))
+        .ok_or(crate::AppError::OAuth)?;
+    // this uses feature `timing-resistant-secret-traits` to compare `state` with `csrf_token` in a timing-resistant way
+    if &state != csrf_token {
+        return Err(crate::AppError::OAuth);
+    }
+
+    query_params
+        .get("code")
+        .map(|c| AuthorizationCode::new(c.to_string()))
+        // there is none if the user cancelled on the google page
+        .ok_or(crate::AppError::EmailAuthorizationRequired)
 }
 
 // this is the OAuth2 client used for Gmail authentication
@@ -486,5 +495,26 @@ mod tests {
         let debug = format!("{token:?}");
         assert!(!debug.contains("private-access-value"));
         assert!(!debug.contains("private-refresh-value"));
+    }
+
+    #[test]
+    fn redirect_needs_our_state_and_a_code() {
+        let csrf = CsrfToken::new("ours".into());
+        let parse = |line: &str| parse_redirect(line, &csrf);
+        let ok = parse("GET /?state=ours&code=abc HTTP/1.1").unwrap();
+        assert_eq!(ok.secret(), "abc");
+        assert!(matches!(
+            parse("GET /?state=ours&error=access_denied HTTP/1.1"),
+            Err(crate::AppError::EmailAuthorizationRequired)
+        ));
+        for bad in [
+            "",
+            "GET",
+            "GET /?code=abc HTTP/1.1",
+            "GET /?state=theirs&code=abc HTTP/1.1",
+            "GET :x HTTP/1.1",
+        ] {
+            assert!(matches!(parse(bad), Err(crate::AppError::OAuth)), "{bad}");
+        }
     }
 }
