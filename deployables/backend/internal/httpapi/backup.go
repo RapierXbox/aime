@@ -183,22 +183,9 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, "version is not the next one, list again")
 		return
 	}
-	if quota.TotalCapBytes > 0 {
-		total, err := s.Store.TotalStored(r.Context())
-		if err != nil {
-			s.Log.Error("failed to read total storage", "error", err)
-			s.writeError(w, http.StatusInternalServerError, "internal")
-			return
-		}
-		if total+r.ContentLength > quota.TotalCapBytes {
-			result = "rejected"
-			s.writeError(w, http.StatusInsufficientStorage, "server storage is full")
-			return
-		}
-	}
 
 	// one upload per account, a few server wide: bounds .part files on disk
-	release, ok := s.acquireUpload(accountID)
+	release, uploading, ok := s.acquireUpload(accountID, r.ContentLength)
 	if !ok {
 		result = "rejected"
 		w.Header().Set("Retry-After", "30")
@@ -206,6 +193,21 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+
+	// with what is still on its way: it is on the disk already, next to the database
+	if quota.TotalCapBytes > 0 {
+		total, err := s.Store.TotalStored(r.Context())
+		if err != nil {
+			s.Log.Error("failed to read total storage", "error", err)
+			s.writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		if total+uploading > quota.TotalCapBytes {
+			result = "rejected"
+			s.writeError(w, http.StatusInsufficientStorage, "server storage is full")
+			return
+		}
+	}
 
 	// the server wide 60s read/write timeouts are far too short for a multi GB body
 	rc := http.NewResponseController(w)
@@ -369,27 +371,31 @@ func (s *Server) backupQuota() store.Quota {
 	}
 }
 
-// acquireUpload: one in flight per account, BACKUP_CONCURRENCY server wide
-func (s *Server) acquireUpload(accountID int64) (release func(), ok bool) {
+// acquireUpload: one in flight per account, BACKUP_CONCURRENCY server wide. uploading is the size of all of
+// them together, this one included
+func (s *Server) acquireUpload(accountID, size int64) (release func(), uploading int64, ok bool) {
 	select {
 	case s.uploadSem <- struct{}{}:
 	default:
-		return nil, false
+		return nil, 0, false
 	}
 	s.uploadMu.Lock()
 	if _, busy := s.uploading[accountID]; busy {
 		s.uploadMu.Unlock()
 		<-s.uploadSem
-		return nil, false
+		return nil, 0, false
 	}
-	s.uploading[accountID] = struct{}{}
+	s.uploading[accountID] = size
+	for _, n := range s.uploading {
+		uploading += n
+	}
 	s.uploadMu.Unlock()
 	return func() {
 		s.uploadMu.Lock()
 		delete(s.uploading, accountID)
 		s.uploadMu.Unlock()
 		<-s.uploadSem
-	}, true
+	}, uploading, true
 }
 
 // rejectAccountFull returns the metric result label. the app tells it from the limit of versions by "limit of"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # checks whose address the backend counts logins for when there is another proxy in front of caddy:
-# real caddy and backend, clients that lie about their address, over ipv4 and ipv6.
+# real caddy and backend, clients that lie about their address, over ipv4 and ipv6. and that no proxy
+# holds a chat answer back.
 # needs ansible, and the images aime-backend and aime-caddy of a stack that is built already.
 # usage: check-proxy.sh [options for ansible, like -e @ci.yml]
 set -euo pipefail
@@ -29,11 +30,11 @@ start() {
     -a "src=roles/aime/templates/opt/aime/deploy/caddy/Caddyfile.j2 dest=$CADDYFILE mode=0644" \
     -e "{\"aime_host\": {\"trusted_proxies\": $trusted}}") > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
   compose down -v --timeout 1 > /dev/null 2>&1
-  compose up -d --wait db backend caddy proxy alice bob > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
+  compose up -d --wait db backend model caddy proxy alice bob > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
   compose exec -T alice curl -fsS -o /dev/null --retry 20 --retry-delay 1 --retry-all-errors http://proxy-outside/healthz
 }
 
-# check <what> <at least> <at most> <who> <proxy or caddy> <address in the forged header> <logins>
+# check <what> <at least> <at most> <who> <proxy, broken or caddy> <address in the forged header> <logins>
 # counts the logins in a row that get through to the backend (400, there is no email in them), the others
 # are one too many (429). 10 at once are allowed, then one more every 3 seconds. %i is another number each time
 check() {
@@ -63,6 +64,11 @@ for ip in 4 6; do
   check "bob has all of his left" 10 10 bob proxy "" 10
   check "bob past the proxy" 0 5 bob caddy "$fake" 10
 done
+for ip in 4 6; do
+  if ((ip == 4)); then fake=203.0.113.%i; else fake=2001:db8:f:%i::1; fi
+  # counts as the proxy, which has an ipv4 and an ipv6 address
+  check "alice, a made up address each time and a proxy caddy cannot read" 0 25 alice broken "$fake" 30
+done
 
 # the page for passkeys is for the browser, with rules of its own. the link to it has the https address
 page=$(compose exec -T alice curl -fsSi http://proxy-outside/v1/passkey)
@@ -76,6 +82,22 @@ compose exec -T alice sh -c '
     http://proxy-outside/v1/auth/passkey/begin' | grep -q '"https://aime.example.com/v1/passkey#' \
   || { echo "FAIL passkey link"; exit 1; }
 echo "ok   passkey page and link"
+
+# the fake model waits 4 seconds between its two words. a login needs a signature, so the session goes in by hand
+compose exec -T db psql -q -U aime aime << 'EOF'
+WITH a AS (INSERT INTO accounts (email) VALUES ('chat@example.com') RETURNING id),
+  d AS (INSERT INTO devices (account_id, name, public_key) SELECT id, 'curl', '' FROM a RETURNING id, account_id)
+INSERT INTO sessions (account_id, device_id, token_hash, expires_at)
+SELECT account_id, id, sha256('chat-token'), now() + interval '1 hour' FROM d;
+EOF
+# shellcheck disable=SC2016 # for the shell in the container
+answer=$(compose exec -T alice sh -c '
+  curl -fsSN --compressed -H "Authorization: Bearer chat-token" http://proxy-outside/v1/chat \
+    -d "{\"model\": \"standard\", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}" |
+    while read -r line; do echo "$(date +%s) $line"; done')
+seconds=$(awk '/"one"/ {one = $1} /"two"/ {two = $1} /event: done/ {done = 1} END {print done ? two - one : -1}' <<< "$answer")
+((seconds >= 2)) || { echo "FAIL chat answer was held back: $answer"; exit 1; }
+echo "ok   chat answer comes while it is written, ${seconds}s between two words"
 
 echo "caddy does not know the proxy"
 start '[]' "$@"

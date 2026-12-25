@@ -18,9 +18,12 @@ aime_defaults:
     user: aime
     db: aime
     password: "{{ vault_postgres_password }}"
+    dump_dir: /var/backups/aime # a dump every night, how to restore one is in the readme
+    dump_keep_days: 14
   billing:
     enforce: true # false: no credits are no reason to refuse anybody, usage is booked all the same
     start_credits: 250 # for a new account, how it was calculated is in the readme
+    signups_per_day: 20 # new accounts from one address, each one gets the start credits. 0 = no limit
   backup:
     max_mb: 5000 # per file, also the caddy body cap for /v1/backups
     account_cap_gb: 5 # one account, all its backups together. 0 = no limit
@@ -29,6 +32,20 @@ aime_defaults:
   passkey:
     rp_id: "" # aime.example.com
     origins: "" # https://aime.example.com
+  # language models for /v1/chat. no backends and no models = off, how to fill it is in the readme
+  llm:
+    backends: {}
+    models: {}
+    api_keys: "{{ vault_llm_api_keys | default({}) }}" # name of the backend: key
+    # these count whatever aime.billing.enforce says, a call spends real money
+    account_day_credits: 100 # per account and utc day
+    day_credits: 1000 # all accounts together
+    month_credits: 10000
+    concurrency: 16 # calls at once
+    account_concurrency: 2 # of one account
+    account_per_minute: 10
+    max_body_kb: 128
+    timeout: 10m # one call from start to end, at most 30m
   grafana:
     admin_user: aime
     admin_password: "{{ vault_grafana_admin_password }}"

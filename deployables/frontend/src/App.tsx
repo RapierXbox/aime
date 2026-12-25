@@ -163,7 +163,8 @@ function InboxHeaderTools({
         return it.data;
       }),
   });
-  const accountName = accounts.data?.find((it) => it.id === accountId)?.name;
+  const account = accounts.data?.find((it) => it.id === accountId);
+  const accountName = account?.name;
 
   const { status } = useSyncStore((s) => accountSyncState(s, accountId));
   const sync = useSyncStore((s) => s.sync);
@@ -176,7 +177,7 @@ function InboxHeaderTools({
       <button
         type="button"
         title={`Sync ${accountName ?? ""}`}
-        disabled={status === "syncing"}
+        disabled={status === "syncing" || account?.signed_out}
         onClick={() => sync(accountId)}
         className="hover:bg-border p-1 cursor-pointer disabled:cursor-default"
       >

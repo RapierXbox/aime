@@ -23,12 +23,45 @@
       - aime.trusted_proxies is not mapping
       # caddy does not start with a name, and private_ranges would trust everybody in the tunnel
       - aime.trusted_proxies | reject('ansible.utils.ip') | list | length == 0
+      # everybody in a network could claim any address
+      - aime.trusted_proxies | select('search', '/') | list | length == 0
       - aime.billing.enforce | string | lower in ['true', 'false']
       - aime.billing.start_credits | string is match('^[0-9]{1,7}$')
       - aime.billing.start_credits | int <= 1000000
+      - aime.billing.signups_per_day | string is match('^[0-9]{1,6}$')
     fail_msg: >-
-      aime.trusted_proxies has to be a list of ip addresses, aime.billing.enforce true or false
-      and aime.billing.start_credits a number from 0 to 1000000
+      aime.trusted_proxies has to be a list of ip addresses without networks, aime.billing.enforce true or false,
+      aime.billing.start_credits a number from 0 to 1000000 and aime.billing.signups_per_day one from 0 to 999999
+
+# the backend checks the rest itself, but it only does that when the old one is already gone
+- name: Check the language model settings
+  ansible.builtin.assert:
+    that:
+      - aime.llm.backends is mapping
+      - aime.llm.models is mapping
+      - aime.llm.api_keys is mapping
+      - (aime.llm.backends | length > 0) == (aime.llm.models | length > 0)
+      - aime.llm.models.values() | selectattr('model', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('context_tokens', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('max_tokens', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('input_price', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('output_price', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('cache_read_price', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('cache_write_price', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | map(attribute='backend') | difference(aime.llm.backends) | length == 0
+      - aime.llm.backends.values() | map(attribute='type') | difference(['anthropic', 'openai']) | length == 0
+      - >-
+        aime.llm.backends | dict2items | selectattr('value.type', 'eq', 'anthropic') | map(attribute='key')
+        | difference(aime.llm.api_keys | dict2items | selectattr('value') | map(attribute='key')) | length == 0
+      - >-
+        [aime.llm.account_day_credits, aime.llm.day_credits, aime.llm.month_credits, aime.llm.concurrency,
+        aime.llm.account_concurrency, aime.llm.account_per_minute, aime.llm.max_body_kb]
+        | map('string') | reject('match', '^[1-9][0-9]{0,8}$') | list | length == 0
+      - aime.llm.timeout | string is match('^[1-9][0-9]*[ms]$')
+    fail_msg: >-
+      aime.llm needs backends (type anthropic or openai) and models that name one of them, or neither.
+      every model needs model, context_tokens, max_tokens, input_price, output_price, cache_read_price, cache_write_price and backend.
+      an anthropic backend needs its key in vault_llm_api_keys, and all limits are whole numbers above 0
 
 - name: Ensure app directory exists
   ansible.builtin.file:
@@ -61,6 +94,14 @@
     owner: root
     group: root
     mode: "0644"
+
+- name: Create the dir for the database dumps
+  ansible.builtin.file:
+    path: "{{ aime.postgres.dump_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
 
 - name: Create model dirs
   ansible.builtin.file:
@@ -104,7 +145,9 @@
   loop:
     - deploy/caddy/Caddyfile
     - deploy/prometheus/prometheus.yml
+    - deploy/prometheus/alerts.yml
     - deploy/grafana/provisioning/datasources/datasource.yml
+    - deploy/db-dump/dump.sh
   register: aime_config_files
 
 - name: Render the env file

@@ -143,6 +143,8 @@ impl GmailRepo {
             FROM messages
             WHERE internal_date IS NULL
                 AND account_id = ?
+            -- gmail ids grow with time, so the newest mail shows up first
+            ORDER BY provider_msg_id DESC
             "#,
             self.account_id
         )

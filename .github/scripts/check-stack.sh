@@ -29,6 +29,9 @@ for _ in {1..20}; do
 done
 [[ $targets == "aime-backend=up prometheus=up" ]] || fail "prometheus targets: $targets"
 echo "ok   prometheus: $targets"
+rules=$(docker exec aime-prometheus-1 wget -qO- http://localhost:9090/api/v1/rules)
+[[ $(jq '[.data.groups[].rules[] | select(.health != "err")] | length' <<< "$rules") -ge 5 ]] || fail "prometheus rules: $rules"
+echo "ok   prometheus: alert rules"
 
 grafana() { get -u "$GRAFANA_USER:$GRAFANA_PASSWORD" "http://$ip:3000$1"; }
 uid=$(grafana /api/datasources/name/Prometheus | jq -r .uid)
