@@ -538,6 +538,20 @@ async fn an_interrupted_transfer_leaves_nothing_behind() {
 }
 
 #[tokio::test]
+async fn leaving_a_computer_removes_the_key_and_every_copy() {
+    let (_server, laptop, _) = one_backup().await;
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    assert!(!laptop.copies().is_empty());
+
+    laptop.backups.remove_local().unwrap();
+    assert!(laptop.copies().is_empty());
+    assert!(!laptop.backups.status().unwrap().enabled);
+    assert!(laptop.keyring.load().unwrap().is_none());
+    // the mail in use is not a copy
+    assert_eq!(laptop.mails().await, ["hello"]);
+}
+
+#[tokio::test]
 async fn only_one_backup_or_restore_runs() {
     let (_server, laptop, _) = one_backup().await;
     let id = laptop.newest().await;
