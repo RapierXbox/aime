@@ -27,6 +27,8 @@ vi.mock("@/bindings", () => ({
     backupKeepNewKey: vi.fn(),
     backupEnterKey: vi.fn(),
     backupForgetKey: vi.fn(),
+    backupClaimKey: vi.fn(),
+    backupForgetOldKey: vi.fn(),
     backupList: vi.fn(),
     backupCreate: vi.fn(),
     backupRestore: vi.fn(),
@@ -51,7 +53,13 @@ const setStatus = (status: Partial<BackupStatus>) =>
   vi
     .mocked(commands.backupStatus)
     .mockResolvedValue(
-      ok({ enabled: false, activity: { kind: "Idle" }, copies: [], ...status }),
+      ok({
+        enabled: false,
+        unclaimed: false,
+        activity: { kind: "Idle" },
+        copies: [],
+        ...status,
+      }),
     );
 const setBackups = (...backups: Partial<Backup>[]) =>
   vi.mocked(commands.backupList).mockResolvedValue(
@@ -223,7 +231,7 @@ it("asks another question before the only usable backup is deleted", async () =>
   const [only, other] = await screen.findAllByRole("button", {
     name: "Delete",
   });
-  expect(screen.getByText(/5 MB of 5[.,]4 GB used/)).toBeTruthy();
+  expect(screen.getByText(/4[.,]8 MB of 5 GB used/)).toBeTruthy();
 
   fireEvent.click(other);
   expect(screen.queryByText(/the only backup/)).toBeNull();
@@ -243,7 +251,7 @@ it("shows the space without a limit when there is none", async () => {
     }),
   );
   show();
-  expect(await screen.findByText(/1[.,]5 GB in total/)).toBeTruthy();
+  expect(await screen.findByText(/1[.,]4 GB in total/)).toBeTruthy();
 });
 
 it("restores a downloaded backup only after asking", async () => {
@@ -322,4 +330,26 @@ it("keeps the mail from before a restore in reach without a login", async () => 
   expect(await screen.findByRole("button", { name: "Go back" })).toBeTruthy();
   expect(await screen.findByLabelText("Password")).toBeTruthy();
   expect(commands.backupList).not.toHaveBeenCalled();
+});
+
+it("uses a key from before only when told to", async () => {
+  setStatus({ unclaimed: true });
+  vi.mocked(commands.backupClaimKey).mockImplementation(async () => {
+    setStatus({ enabled: true });
+    return ok(null);
+  });
+  show();
+  await screen.findByText(/backup key from before/);
+  expect(commands.backupClaimKey).not.toHaveBeenCalled();
+  await click("Use it for this account");
+  await screen.findByRole("button", { name: "Back up now" });
+});
+
+it("says so before the only backup is deleted, also without its key", async () => {
+  setBackups({ problem: "NoKey" });
+  show();
+  await click("Delete");
+  expect(
+    await screen.findByText(/only backup of your account/),
+  ).toBeTruthy();
 });

@@ -161,6 +161,43 @@ const TurnOn: React.FC = () => {
   );
 };
 
+/** A key that an older version of the app stored for whoever was logged in */
+const OldKey: React.FC<{ busy: boolean }> = ({ busy }) => {
+  const keyChanged = useKeyChanged();
+  const claim = useAimeAction(async () => {
+    await unwrap(commands.backupClaimKey());
+    await keyChanged();
+  });
+  const forget = useAimeAction(async () => {
+    await unwrap(commands.backupForgetOldKey());
+    await keyChanged();
+  });
+
+  return (
+    <>
+      <p className="text-sm">
+        This computer has a backup key from before that is not tied to an
+        account. Use it here if it is yours.
+      </p>
+      <div className="flex gap-2">
+        <Button disabled={busy || claim.disabled} onClick={claim.run}>
+          Use it for this account
+        </Button>
+        <ConfirmButton
+          label="Forget it"
+          question="Without its 12 words the backups that were made with it are lost. This cannot be undone."
+          disabled={busy || forget.disabled}
+          onConfirm={forget.run}
+        />
+      </div>
+      <AimeErrorText
+        error={claim.error ?? forget.error}
+        waitSecs={claim.waitSecs}
+      />
+    </>
+  );
+};
+
 const STEPS: Record<BackupStep, string> = {
   Copying: "Copying your mail",
   Encrypting: "Encrypting",
@@ -219,8 +256,10 @@ const BackupEntry: React.FC<{
   backup: Backup;
   /** without it there is nothing to restore */
   only: boolean;
+  /** the account has no other backup */
+  last: boolean;
   busy: boolean;
-}> = ({ backup, only, busy }) => {
+}> = ({ backup, only, last, busy }) => {
   const queryClient = useQueryClient();
   const remove = useAimeAction(async () => {
     await unwrap(commands.backupDelete(backup.id));
@@ -255,7 +294,9 @@ const BackupEntry: React.FC<{
           question={
             only
               ? "This is the only backup you can restore. Until you make a new one there is none. This cannot be undone."
-              : "This cannot be undone."
+              : last
+                ? "This is the only backup of your account. This cannot be undone."
+                : "This cannot be undone."
           }
           disabled={busy || remove.disabled}
           onConfirm={remove.run}
@@ -292,6 +333,7 @@ const BackupList: React.FC<{ busy: boolean }> = ({ busy }) => {
               <BackupEntry
                 backup={backup}
                 only={usable.length === 1 && usable[0] === backup}
+                last={list.data.backups.length === 1}
                 busy={busy}
                 key={backup.id}
               />
@@ -317,7 +359,7 @@ const MailBackup: React.FC = () => {
     ) : (
       <Skeleton className="h-16 w-full" />
     );
-  const { enabled, activity } = status.data;
+  const { enabled, unclaimed, activity } = status.data;
   const busy = activity.kind === "Running";
 
   return (
@@ -348,7 +390,10 @@ const MailBackup: React.FC = () => {
           <AimeErrorText error={turnOff.error} />
         </>
       ) : (
-        <TurnOn />
+        <>
+          {unclaimed && <OldKey busy={busy} />}
+          <TurnOn />
+        </>
       )}
       <BackupList busy={busy} />
     </>

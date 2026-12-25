@@ -48,6 +48,9 @@ struct Device {
     key: DeviceKey,
     /// unknown until the first account request when enrolled with a token
     email: Option<String>,
+    /// unknown like the email, and for devices enrolled by an older version of the app
+    #[serde(default)]
+    account_id: Option<i64>,
 }
 
 #[derive(Default)]
@@ -56,6 +59,8 @@ struct State {
     loaded: bool,
     device: Option<Arc<Device>>,
     session: Option<String>,
+    /// of the login that ended last, what it left on this device is asked about afterwards
+    last_account: Option<i64>,
 }
 
 pub struct AimeClient {
@@ -175,6 +180,7 @@ impl AimeClient {
             id: created.device_id,
             key,
             email,
+            account_id: None,
         });
 
         if let Err(e) = self.save_device(&device) {
@@ -232,10 +238,24 @@ impl AimeClient {
         let device = self.device()?.ok_or(AimeError::LoggedOut)?;
         let response = self.authed(Method::GET, "/v1/account", None).await?;
         let account: AimeAccount = json(response).await?;
-        if device.email.as_ref() != Some(&account.email) {
-            self.update_email(&device, &account.email)?;
+        if device.email.as_ref() != Some(&account.email)
+            || device.account_id != Some(account.account_id)
+        {
+            self.update_account(&device, &account)?;
         }
         Ok(account)
+    }
+
+    /// The account that is logged in, or was logged in last while the app ran. Only asks the server
+    /// if this device never learned it.
+    pub async fn account_id(&self) -> Result<Option<i64>> {
+        match self.device()? {
+            Some(device) => match device.account_id {
+                Some(id) => Ok(Some(id)),
+                None => Ok(Some(self.account().await?.account_id)),
+            },
+            None => Ok(self.state().last_account),
+        }
     }
 
     pub async fn usage(&self, days: u32) -> Result<AimeUsage> {
@@ -290,6 +310,8 @@ impl AimeClient {
     }
 
     pub async fn delete_account(&self, password: &str) -> Result<()> {
+        // what this account leaves on the device is asked about after it is gone
+        self.account_id().await?;
         let body = json!({ "password": password });
         self.authed(Method::DELETE, "/v1/account", Some(body))
             .await?;
@@ -491,14 +513,15 @@ impl AimeClient {
         self.store.save(&json).map_err(|_| AimeError::Keyring)
     }
 
-    fn update_email(&self, device: &Arc<Device>, email: &str) -> Result<()> {
+    fn update_account(&self, device: &Arc<Device>, account: &AimeAccount) -> Result<()> {
         {
             let mut state = self.state();
             if !state.device.as_ref().is_some_and(|it| it.id == device.id) {
                 return Ok(()); // logged out in the meantime
             }
             let updated = Device {
-                email: Some(email.to_owned()),
+                email: Some(account.email.clone()),
+                account_id: Some(account.account_id),
                 ..Device::clone(device)
             };
             self.save_device(&updated)?;
@@ -513,9 +536,10 @@ impl AimeClient {
         let deleted = {
             let mut state = self.state();
             state.session = None;
-            if state.device.take().is_none() {
+            let Some(device) = state.device.take() else {
                 return Ok(());
-            }
+            };
+            state.last_account = device.account_id;
             // under the lock, so it can never hit the key of a login that follows
             self.store.delete()
         };

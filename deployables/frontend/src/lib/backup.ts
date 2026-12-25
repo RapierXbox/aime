@@ -23,5 +23,8 @@ const inUnit = (unit: string) =>
 const megabytes = inUnit("megabyte");
 const gigabytes = inUnit("gigabyte");
 
+// counted in 1024 like the limit of the server, its 5 GiB are "5 GB" in its errors and the readme
 export const formatSize = (bytes: number) =>
-  bytes < 1e9 ? megabytes.format(bytes / 1e6) : gigabytes.format(bytes / 1e9);
+  bytes < 2 ** 30
+    ? megabytes.format(bytes / 2 ** 20)
+    : gigabytes.format(bytes / 2 ** 30);
