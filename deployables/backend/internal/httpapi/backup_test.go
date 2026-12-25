@@ -233,6 +233,19 @@ func TestRunningUploadsCountForTheServerCap(t *testing.T) {
 		t.Errorf("got %q, want 507", line)
 	}
 	a.mustUpload(second, 0) // still fits next to the first one
+
+	// a client that hangs up gives its space back
+	_ = running.Close()
+	for deadline := time.Now().Add(10 * time.Second); len(a.uploadSem) != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload did not end")
+		}
+	}
+	a.uploadMu.Lock()
+	defer a.uploadMu.Unlock()
+	if len(a.uploading) != 0 {
+		t.Errorf("still counted: %v", a.uploading)
+	}
 }
 
 func TestTheDeclaredLengthIsAllThereIs(t *testing.T) {

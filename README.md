@@ -48,7 +48,7 @@ the stack itself has no https. caddy answers plain http on the wireguard ip, and
 - let backups through: bodies up to 5000 MB (`aime.backup.max_mb`), handed on while they come in and not collected first (nginx: `proxy_request_buffering off`), no time limit below 2 hours for a whole request and none below 2 minutes for an answer. the app gives up after 2 minutes without progress
 - never cache `/v1`
 
-then put its address into `trusted_proxies: ["..."]` under `aime_host` in the `host_vars` of the server, the way caddy sees it: `remote_ip` in `docker logs aime-caddy-1`. without it the login limit and the one for new accounts count everybody behind the proxy as one person. only the proxy itself belongs in there, a whole network is refused, since caddy believes these hosts whatever address they say.
+then put its address into `trusted_proxies: ["..."]` under `aime_host` in the `host_vars` of the server, the way caddy sees it: `remote_ip` in `docker logs aime-caddy-1`. without it the login limit and the one for new accounts count everybody behind the proxy as one person, so all users together can only make 20 accounts a day. only the proxy itself belongs in there, a whole network is refused, since caddy believes these hosts whatever address they say.
 
 two more things need the https address: release builds of the app (`AIME_API_URL=https://...` when building, see `deployables/frontend/.env.example`) and passkeys, which also belong to that domain for good (`aime.passkey`, see below).
 
