@@ -29,7 +29,7 @@ func TestMigrateExistingData(t *testing.T) {
 	}
 	defer func() { _ = db.Close(ctx) }()
 	if _, err := db.Exec(ctx, `
-		INSERT INTO accounts (id, email, balance_microcredits) VALUES (1, 'a@example.com', 500);
+		INSERT INTO accounts (id, email, balance_microcredits) VALUES (1, 'a@example.com', 500), (2, 'b@example.com', 0);
 		INSERT INTO usage_events (account_id, kind, model, backend, input_tokens, cost_microcredits) VALUES (1, 'embed', 'm', 'b', 42, 840);
 		INSERT INTO backups (account_id, version, storage_path, size_bytes, checksum, meta) VALUES (1, 7, '1/a', 10, 'c', '{"a": 1}');`); err != nil {
 		t.Fatal(err)
@@ -48,6 +48,10 @@ func TestMigrateExistingData(t *testing.T) {
 	}
 	if quantity != 42 || unit != "tokens" || seq != 7 || kind != "full" {
 		t.Errorf("got quantity %d %s, version counter %d, kind %s", quantity, unit, seq, kind)
+	}
+	var handles int
+	if err := db.QueryRow(ctx, "SELECT count(DISTINCT passkey_user_id) FROM accounts").Scan(&handles); err != nil || handles != 2 {
+		t.Errorf("2 accounts have %d different passkey user ids, %v", handles, err)
 	}
 	if err := migrate(url); err != nil { // every start runs it
 		t.Errorf("second run: %v", err)

@@ -153,7 +153,8 @@ func runJanitor(ctx context.Context, st *store.Store, m *metrics.Metrics, logger
 			m.AddPurged("auth_challanges", purged.Challenges)
 			m.AddPurged("enrollment_tokens", purged.EnrollmentTokens)
 			m.AddPurged("sessions", purged.Sessions)
-			logger.Info("janitor purged expired rows", "challanges", purged.Challenges, "enrollment_tokens", purged.EnrollmentTokens, "sessions", purged.Sessions)
+			m.AddPurged("passkey_flows", purged.PasskeyFlows)
+			logger.Info("janitor purged expired rows", "challanges", purged.Challenges, "enrollment_tokens", purged.EnrollmentTokens, "sessions", purged.Sessions, "passkey_flows", purged.PasskeyFlows)
 		}
 		if counts, err := st.TableCounts(purgeCtx); err != nil && ctx.Err() == nil {
 			logger.Error("table counts failed", "error", err)

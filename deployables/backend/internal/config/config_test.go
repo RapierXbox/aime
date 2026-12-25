@@ -12,7 +12,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.BillingEnforce || c.TrustProxy || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second {
+	if !c.BillingEnforce || c.TrustProxy || c.Passkeys != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 }
@@ -37,6 +37,49 @@ func TestBadValuesStopTheStart(t *testing.T) {
 			t.Setenv(tc.key, tc.value)
 			if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.key) {
 				t.Errorf("%s=%s: got %v", tc.key, tc.value, err)
+			}
+		})
+	}
+}
+
+func TestPasskeyConfig(t *testing.T) {
+	for _, tc := range []struct {
+		env, rpID, origins string
+		problem            string // empty if it is fine
+	}{
+		{"prod", "", "", ""},
+		{"prod", "example.com", "https://aime.example.com, https://example.com:8443", ""},
+		{"dev", "localhost", "http://localhost:8080", ""},
+		{"prod", "localhost", "http://localhost:8080", "PASSKEY_RP_ID"},
+		{"dev", "aime.example.com", "", "set both"},
+		{"dev", "", "https://aime.example.com", "set both"},
+		{"dev", "https://aime.example.com", "https://aime.example.com", "PASSKEY_RP_ID"},
+		{"dev", "aime.example.com:443", "https://aime.example.com", "PASSKEY_RP_ID"},
+		{"dev", "AIME.example.com", "https://aime.example.com", "PASSKEY_RP_ID"},
+		{"dev", "10.0.0.1", "https://10.0.0.1", "PASSKEY_RP_ID"},
+		{"dev", "com", "https://aime.example.com", "PASSKEY_RP_ID"},
+		{"dev", "aime.example.com", "http://aime.example.com", "needs https"},
+		{"dev", "aime.example.com", "https://aime.example.com/", "PASSKEY_ORIGINS"},
+		{"dev", "aime.example.com", "aime.example.com", "PASSKEY_ORIGINS"},
+		{"dev", "aime.example.com", "https://aime.example.com,", "PASSKEY_ORIGINS"},
+		{"dev", "aime.example.com", "https://evil-aime.example.com", "not on the domain"},
+		{"dev", "aime.example.com", "https://example.com", "not on the domain"},
+	} {
+		t.Run(tc.env+" "+tc.rpID+" "+tc.origins, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", "postgres://x")
+			t.Setenv("APP_ENV", tc.env)
+			t.Setenv("PASSKEY_RP_ID", tc.rpID)
+			t.Setenv("PASSKEY_ORIGINS", tc.origins)
+			c, err := Load()
+			switch {
+			case tc.problem != "":
+				if err == nil || !strings.Contains(err.Error(), tc.problem) {
+					t.Errorf("got %v, want something about %s", err, tc.problem)
+				}
+			case err != nil:
+				t.Error(err)
+			case (c.Passkeys != nil) != (tc.rpID != ""):
+				t.Errorf("passkeys are %v", c.Passkeys)
 			}
 		})
 	}
