@@ -13,14 +13,24 @@ export function useRefreshWhileSyncing(accountId: string) {
 
   useEffect(() => {
     if (!syncing) return;
-    const timer = setInterval(() => {
-      void queryClient.invalidateQueries(
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const reload = async () => {
+      const started = Date.now();
+      await queryClient.invalidateQueries(
         { queryKey: ["inbox", accountId] },
-        // a slow reload must not be started over before it is done
+        // a reload that is already running is not started over
         { cancelRefetch: false },
       );
-    }, EVERY_MS);
-    return () => clearInterval(timer);
+      // a reload fetches every page scrolled to, so a slow one gets a longer pause
+      const pause = Math.max(EVERY_MS, 9 * (Date.now() - started));
+      if (!stopped) timer = setTimeout(() => void reload(), pause);
+    };
+    timer = setTimeout(() => void reload(), EVERY_MS);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, [syncing, accountId, queryClient]);
 
   return syncing;

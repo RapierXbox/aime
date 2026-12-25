@@ -99,6 +99,33 @@ describe("InboxPage", () => {
     await act(() => vi.advanceTimersByTimeAsync(6000));
     await screen.findByText("first");
     expect(screen.queryByText(/No mail here/)).toBeNull();
+    // and no more once it has ended
+    act(() => useSyncStore.setState({ byAccount: {} }));
+    const calls = vi.mocked(commands.listMessages).mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(20000));
+    expect(commands.listMessages).toHaveBeenCalledTimes(calls);
+    vi.useRealTimers();
+  });
+
+  it("waits longer after a slow reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useSyncStore.setState({
+      byAccount: {
+        "1": { status: "syncing", progress: 0, statusMessage: null },
+      },
+    });
+    vi.mocked(commands.listMessages).mockImplementation(
+      () =>
+        new Promise((done) =>
+          setTimeout(() => done(page([message("first")])), 2000),
+        ),
+    );
+    show();
+    // the first load, then a reload from 5 to 7 s. the next one is 18 s after that
+    await act(() => vi.advanceTimersByTimeAsync(20000));
+    expect(commands.listMessages).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(commands.listMessages).toHaveBeenCalledTimes(3);
     useSyncStore.setState({ byAccount: {} });
     vi.useRealTimers();
   });
