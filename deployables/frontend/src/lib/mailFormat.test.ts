@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { decodeSnippet, displayName, sentDate } from "./mailFormat";
+import {
+  cleanSubject,
+  decodeSnippet,
+  displayName,
+  sentDate,
+} from "./mailFormat";
 
 it("does not show a name that poses as an address", () => {
   expect(displayName('"boss@bank.com" <evil@x.de>')).toBe("evil@x.de");
@@ -20,4 +25,9 @@ it("falls back to the arrival time for a broken date header", () => {
   expect(sentDate("yesterday-ish", String(received))?.getTime()).toBe(received);
   expect(sentDate("Fri, 3 Jan 2020 12:00:00 +0000")?.getUTCDate()).toBe(3);
   expect(sentDate("yesterday-ish")).toBeNull();
+});
+
+it("takes the marks that turn the writing direction out of a subject", () => {
+  expect(cleanSubject("invoice \u{202e}fdp.exe\u{200f}")).toBe("invoice fdp.exe");
+  expect(cleanSubject("שלום, Grüße")).toBe("שלום, Grüße");
 });

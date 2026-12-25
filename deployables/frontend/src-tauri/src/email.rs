@@ -138,6 +138,9 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
     let mut email_account_map = HashMap::from_iter(auth_clients);
 
     info!("{email_account_map:?}");
+    for client in email_account_map.values() {
+        gmail::refetch::spawn(client.clone(), app_handle.clone());
+    }
 
     app.manage(EmailManager {
         account_map: Arc::new(Mutex::new(email_account_map)),
