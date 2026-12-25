@@ -154,7 +154,10 @@ impl Setup {
 
     async fn index(&self) {
         self.search.store.set_enabled(true).await.unwrap();
-        self.search.index_pending(&mut Failures::default()).await.unwrap();
+        self.search
+            .index_pending(&mut Failures::default())
+            .await
+            .unwrap();
     }
 
     async fn find(&self, query: &str) -> Vec<String> {
@@ -305,10 +308,7 @@ async fn answers_that_make_no_sense_are_not_paid_forever() {
     it.add("a", 1, "invoice").await;
     it.search.store.set_enabled(true).await.unwrap();
     it.search.index_pending(&mut failures).await.unwrap();
-    assert_eq!(
-        failures.retry_in_secs(&AimeError::BadResponse),
-        Some(15)
-    );
+    assert_eq!(failures.retry_in_secs(&AimeError::BadResponse), Some(15));
 }
 
 #[tokio::test]
