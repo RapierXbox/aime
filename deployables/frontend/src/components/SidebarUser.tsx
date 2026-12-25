@@ -2,7 +2,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -14,7 +13,6 @@ import {
 import { useAuthStore } from "@/lib/AuthStore";
 import { LogOutIcon, Settings } from "lucide-react";
 import { useNavigationStore } from "@/lib/NavigationStore";
-import { Button } from "./ui/button";
 
 export function SidebarUser() {
   const status = useAuthStore((state) => state.status);
@@ -25,7 +23,7 @@ export function SidebarUser() {
   const initials = loggedIn ? (email ?? "ai").substring(0, 2) : "!";
   const title = {
     loading: "",
-    loggedOut: "Logged Out",
+    loggedOut: "Not logged in",
     unavailable: "Login not available",
     loggedIn: email ?? "aime account",
   }[status];
@@ -64,25 +62,22 @@ export function SidebarUser() {
             align="end"
             sideOffset={4}
           >
-            <DropdownMenuLabel className="p-0 font-normal">
-              <Button
-                variant="ghost"
-                className="flex items-center gap-2 px-1 py-6 text-left text-sm"
-                onClick={() =>
-                  openSettings("account")
-                }
+            {/* a menu item, so the arrow keys reach it */}
+            <DropdownMenuItem
+              className="gap-2 py-2"
+              onClick={() => openSettings("account")}
+            >
+              <div
+                aria-hidden
+                className="h-8 w-8 rounded-full text-center flex bg-muted
+                items-center justify-center outline outline-border"
               >
-                <div
-                  className="h-8 w-8 rounded-full text-center flex bg-muted
-                  items-center justify-center outline outline-border"
-                >
-                  {initials}
-                </div>
-                <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-medium">{title}</span>
-                </div>
-              </Button>
-            </DropdownMenuLabel>
+                {initials}
+              </div>
+              <span className="truncate font-medium">
+                {status === "loggedOut" ? "Log in or sign up" : title}
+              </span>
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() =>

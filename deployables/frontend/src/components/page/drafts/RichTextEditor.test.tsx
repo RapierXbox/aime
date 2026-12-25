@@ -75,6 +75,28 @@ describe("RichTextEditor", () => {
     );
     expect(screen.queryByRole("textbox", { name: "Link URL" })).toBeNull();
   });
+  it.each([
+    ["example.com/a", "https://example.com/a"],
+    ["bob@example.com", "mailto:bob@example.com"],
+    ["example.com:8080/a", "https://example.com:8080/a"],
+  ])("links %s typed without a scheme", async (typed, href) => {
+    const onChange = vi.fn();
+    render(
+      <RichTextEditor initialHtml="<div>Hi</div>" onChange={onChange} readOnly={false} />,
+    );
+    act(() => {
+      editor!.tf.select({ anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 2 } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    const url = screen.getByRole("textbox", { name: "Link URL" });
+    fireEvent.change(url, { target: { value: typed } });
+    fireEvent.keyDown(url, { key: "Enter" });
+    await waitFor(() =>
+      expect(onChange.mock.lastCall?.[0].body_html).toBe(
+        `<div><a href="${href}">Hi</a></div>`,
+      ),
+    );
+  });
   it("turns markdown shortcuts into formatting while typing", async () => {
     const onChange = vi.fn();
     render(<RichTextEditor initialHtml="<div></div>" onChange={onChange} readOnly={false} />);
