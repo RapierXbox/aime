@@ -97,6 +97,8 @@ export const commands = {
 	backupEnterKey: (words: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_enter_key", { words })),
 	/**  turns the backup off, without the words nobody can open the backups after that */
 	backupForgetKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_key")),
+	/**  deletes the key and all copies on this device, the backups on the server stay */
+	backupRemoveLocal: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_remove_local")),
 	backupList: () => typedError<BackupList, AimeError>(__TAURI_INVOKE("backup_list")),
 	/**  returns when it is uploaded, see `BackupActivity` for the progress */
 	backupCreate: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_create")),
