@@ -21,8 +21,8 @@ import (
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-// layout under MODEL_DIR: embed/ and rerank/, each with tokenizer.json and the graph as
-// model.onnx (optimum export) or onnx/model.onnx (huggingface hub layout, eg Xenova/*)
+// layout under MODEL_DIR: embed/ and optional rerank/, each with tokenizer.json and the graph as
+// model.onnx (optimum export) or onnx/model.onnx (huggingface hub layout)
 const (
 	onnxEmbedDir  = "embed"
 	onnxRerankDir = "rerank"
@@ -79,7 +79,7 @@ type onnx struct {
 	info    Info
 	pooling string
 	embed   *onnxModel
-	rerank  *onnxModel
+	rerank  *onnxModel // nil without model files for it
 }
 
 func openONNX(cfg Config) (Encoder, error) {
@@ -101,23 +101,16 @@ func openONNX(cfg Config) (Encoder, error) {
 	_ = opts.SetIntraOpNumThreads(runtime.GOMAXPROCS(0)) // knows the cpu limit of the container, NumCPU does not
 	_ = opts.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableAll)
 
-	tokenizers := tokenizerCache{}
-	embed, err := openModel(filepath.Join(cfg.ModelDir, onnxEmbedDir), tokenizers, opts)
+	embed, err := openModel(filepath.Join(cfg.ModelDir, onnxEmbedDir), opts)
 	if err != nil {
 		return nil, fmt.Errorf("onnx backend: embed: %w", err)
 	}
-	rerank, err := openModel(filepath.Join(cfg.ModelDir, onnxRerankDir), tokenizers, opts)
-	if err != nil {
-		embed.close()
-		return nil, fmt.Errorf("onnx backend: rerank: %w", err)
-	}
-
-	e := &onnx{pooling: cfg.Pooling, embed: embed, rerank: rerank}
+	e := &onnx{pooling: cfg.Pooling, embed: embed}
 	dim := 0
 	if n := len(embed.outDims); n > 0 && embed.outDims[n-1] > 0 {
 		dim = int(embed.outDims[n-1])
 	}
-	e.info = Info{Backend: "onnx", EmbedModel: embed.name + onnxTextRev, EmbedDim: dim, RerankModel: rerank.name}
+	e.info = Info{Backend: "onnx", EmbedModel: embed.name + onnxTextRev, EmbedDim: dim}
 
 	// warm up: the first run pays for lazy allocation and catches a broken export at startup, not on a user
 	res, err := e.Embed(context.Background(), []string{"warm up"})
@@ -128,6 +121,15 @@ func openONNX(cfg Config) (Encoder, error) {
 	if e.info.EmbedDim == 0 {
 		e.info.EmbedDim = len(res.Vectors[0])
 	}
+
+	if !hasReranker(cfg.ModelDir) {
+		return e, nil
+	}
+	if e.rerank, err = openModel(filepath.Join(cfg.ModelDir, onnxRerankDir), opts); err != nil {
+		_ = e.Close()
+		return nil, fmt.Errorf("onnx backend: rerank: %w", err)
+	}
+	e.info.RerankModel = e.rerank.name
 	if _, err := e.Rerank(context.Background(), "warm up", []string{"warm up"}); err != nil {
 		_ = e.Close()
 		return nil, fmt.Errorf("onnx backend: warm up: %w", err)
@@ -135,20 +137,23 @@ func openONNX(cfg Config) (Encoder, error) {
 	return e, nil
 }
 
+func hasReranker(modelDir string) bool {
+	_, err := findModelFile(filepath.Join(modelDir, onnxRerankDir))
+	return err == nil
+}
+
 func checkModelDir(modelDir string) error {
-	for _, sub := range []string{onnxEmbedDir, onnxRerankDir} {
-		dir := filepath.Join(modelDir, sub)
-		if _, err := findModelFile(dir); err != nil {
-			return fmt.Errorf("onnx backend: %w", err)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "tokenizer.json")); err != nil {
-			return fmt.Errorf("onnx backend: missing tokenizer.json in %s", dir)
-		}
+	dir := filepath.Join(modelDir, onnxEmbedDir)
+	if _, err := findModelFile(dir); err != nil {
+		return fmt.Errorf("onnx backend: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tokenizer.json")); err != nil {
+		return fmt.Errorf("onnx backend: missing tokenizer.json in %s", dir)
 	}
 	return nil
 }
 
-func openModel(dir string, tokenizers tokenizerCache, opts *ort.SessionOptions) (*onnxModel, error) {
+func openModel(dir string, opts *ort.SessionOptions) (*onnxModel, error) {
 	modelPath, err := findModelFile(dir)
 	if err != nil {
 		return nil, err
@@ -175,7 +180,7 @@ func openModel(dir string, tokenizers tokenizerCache, opts *ort.SessionOptions) 
 		}
 	}
 
-	if m.tk, err = tokenizers.load(tokenizerPath); err != nil {
+	if m.tk, err = loadTokenizer(tokenizerPath); err != nil {
 		return nil, fmt.Errorf("tokenizer: %w", err)
 	}
 
@@ -376,6 +381,9 @@ func (e *onnx) Embed(ctx context.Context, texts []string) (EmbedResult, error) {
 }
 
 func (e *onnx) Rerank(ctx context.Context, query string, docs []string) (RerankResult, error) {
+	if e.rerank == nil {
+		return RerankResult{}, fmt.Errorf("%w: no rerank model", ErrNotImplemented)
+	}
 	tk := e.rerank.tk
 	q := tk.tokenize(query, onnxMaxSeq)
 	rows := make([]row, len(docs))
@@ -403,7 +411,9 @@ func (e *onnx) Info() Info { return e.info }
 
 func (e *onnx) Close() error {
 	e.embed.close()
-	e.rerank.close()
+	if e.rerank != nil {
+		e.rerank.close()
+	}
 	return ort.DestroyEnvironment()
 }
 

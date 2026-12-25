@@ -55,7 +55,7 @@ func testTokenizer(t *testing.T, change func(model map[string]any)) (*tokenizer,
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return tokenizerCache{}.load(path)
+	return loadTokenizer(path)
 }
 
 func TestTokenize(t *testing.T) {

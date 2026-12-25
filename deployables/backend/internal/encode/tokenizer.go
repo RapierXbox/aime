@@ -2,7 +2,6 @@ package encode
 
 import (
 	"container/heap"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,10 +52,7 @@ type tokenizerFile struct {
 	Model         json.RawMessage `json:"model"`
 }
 
-// tokenizers of different models are often the same, and one takes some 50 MB
-type tokenizerCache map[[sha256.Size]byte]*tokenizer
-
-func (c tokenizerCache) load(path string) (*tokenizer, error) {
+func loadTokenizer(path string) (*tokenizer, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -65,17 +61,7 @@ func (c tokenizerCache) load(path string) (*tokenizer, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, err
 	}
-	// the rest is padding and truncation, that is done here
-	key := sha256.Sum256(slices.Concat(f.AddedTokens, f.Normalizer, f.PreTokenizer, f.PostProcessor, f.Model))
-	if tk, ok := c[key]; ok {
-		return tk, nil
-	}
-	tk, err := newTokenizer(f)
-	if err != nil {
-		return nil, err
-	}
-	c[key] = tk
-	return tk, nil
+	return newTokenizer(f)
 }
 
 func newTokenizer(f tokenizerFile) (*tokenizer, error) {

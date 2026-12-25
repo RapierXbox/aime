@@ -51,57 +51,70 @@ func cosine(a, b []float32) float64 {
 	return s
 }
 
-// reference.json comes from the original python models, see testdata/reference.py
-func TestONNXSameAsTheOriginal(t *testing.T) {
-	e := openTestONNX(t)
+// what the original python models say, see testdata/reference.py
+type reference struct {
+	Texts      []string
+	Tokens     [][]int64
+	Vectors    [][]float32
+	Query      string
+	Docs       []string
+	PairTokens [][]int64 `json:"pair_tokens"`
+	Scores     []float32
+}
+
+func readReference(t *testing.T) (ref reference) {
 	raw, err := os.ReadFile("testdata/reference.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ref struct {
-		Texts      []string
-		Tokens     [][]int64
-		Vectors    [][]float32
-		Query      string
-		Docs       []string
-		PairTokens [][]int64 `json:"pair_tokens"`
-		Scores     []float32
-	}
 	if err := json.Unmarshal(raw, &ref); err != nil {
 		t.Fatal(err)
 	}
+	return ref
+}
 
+func TestONNXEmbedsLikeTheOriginal(t *testing.T) {
+	e, ref := openTestONNX(t), readReference(t)
+	tk := e.embed.tk
 	for i, text := range ref.Texts {
-		if got := e.embed.tk.frame.single(e.embed.tk.tokenize(text, onnxMaxSeq)); !slices.Equal(got, ref.Tokens[i]) {
+		if got := tk.frame.single(tk.tokenize(text, onnxMaxSeq)); !slices.Equal(got, ref.Tokens[i]) {
 			t.Errorf("%.40q: tokens\n%v, want\n%v", text, got, ref.Tokens[i])
 		}
 	}
-	query := e.rerank.tk.tokenize(ref.Query, onnxMaxSeq)
-	for i, doc := range ref.Docs {
-		if got := e.rerank.tk.frame.pair(query, e.rerank.tk.tokenize(doc, onnxMaxSeq)); !slices.Equal(got, ref.PairTokens[i]) {
-			t.Errorf("%.40q: tokens of the pair\n%v, want\n%v", doc, got, ref.PairTokens[i])
-		}
-	}
-
-	embedded, err := e.Embed(context.Background(), ref.Texts)
+	res, err := e.Embed(context.Background(), ref.Texts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, text := range ref.Texts {
-		c := cosine(embedded.Vectors[i], ref.Vectors[i])
+		c := cosine(res.Vectors[i], ref.Vectors[i])
 		t.Logf("%.40q: cosine %.5f", text, c)
 		if c < 0.999 {
 			t.Errorf("%.40q: cosine to the original is %.5f", text, c)
 		}
 	}
-	reranked, err := e.Rerank(context.Background(), ref.Query, ref.Docs)
+}
+
+func TestONNXReranksLikeTheOriginal(t *testing.T) {
+	e, ref := openTestONNX(t), readReference(t)
+	res, err := e.Rerank(context.Background(), ref.Query, ref.Docs)
+	if e.rerank == nil {
+		if !errors.Is(err, ErrNotImplemented) {
+			t.Errorf("got %v without a rerank model", err)
+		}
+		t.Skip("no rerank model")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("scores %v, want %v", reranked.Scores, ref.Scores)
+	t.Logf("scores %v, want %v", res.Scores, ref.Scores)
+	tk := e.rerank.tk
+	query := tk.tokenize(ref.Query, onnxMaxSeq)
 	for i, doc := range ref.Docs {
-		if d := math.Abs(float64(reranked.Scores[i] - ref.Scores[i])); d > 0.15 {
-			t.Errorf("%.40q: score %.3f, want %.3f", doc, reranked.Scores[i], ref.Scores[i])
+		if got := tk.frame.pair(query, tk.tokenize(doc, onnxMaxSeq)); !slices.Equal(got, ref.PairTokens[i]) {
+			t.Errorf("%.40q: tokens\n%v, want\n%v", doc, got, ref.PairTokens[i])
+		}
+		if d := math.Abs(float64(res.Scores[i] - ref.Scores[i])); d > 0.15 {
+			t.Errorf("%.40q: score %.3f, want %.3f", doc, res.Scores[i], ref.Scores[i])
 		}
 	}
 }
@@ -130,7 +143,7 @@ func TestONNXBatchEqualsSingle(t *testing.T) {
 }
 
 func TestONNXPairKeepsBothSides(t *testing.T) {
-	tk := openTestONNX(t).rerank.tk
+	tk := openTestONNX(t).embed.tk
 	q, d := tk.tokenize(strings.Repeat("invoice ", 400), onnxMaxSeq), tk.tokenize(strings.Repeat("delivery ", 300), onnxMaxSeq)
 	r := tk.frame.pair(q, d)
 	if len(r) != onnxMaxSeq {
@@ -198,7 +211,7 @@ func TestONNXConcurrent(t *testing.T) {
 			if _, err := e.Embed(context.Background(), []string{"Grüße aus Köln", "hello world"}); err != nil {
 				t.Error(err)
 			}
-			if _, err := e.Rerank(context.Background(), "invoice", []string{"your invoice", "nice weather"}); err != nil {
+			if _, err := e.Rerank(context.Background(), "invoice", []string{"your invoice", "nice weather"}); err != nil && e.rerank != nil {
 				t.Error(err)
 			}
 		})

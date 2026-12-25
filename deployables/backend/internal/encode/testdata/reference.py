@@ -12,7 +12,7 @@
 
     uv run reference.py
 
-Run it again after changing a model, with the repo and commit from ansible/inventory/group_vars/all/main.yml
+Run it again after changing the embed model, with repo and commit from ansible/inventory/group_vars/all/main.yml
 """
 import json
 from pathlib import Path
@@ -21,7 +21,8 @@ import torch
 from sentence_transformers import CrossEncoder, SentenceTransformer
 
 EMBED = ("hotchpotch/bekko-embedding-v1-a8m", "c721113d59a1d91b447450324f51c4b3332c924a")
-RERANK = ("hindsight-ai/hs-rerank-1", "6bc7caf42bfcd5873ed76309cd0785cb1f550f51")
+# not deployed, but it runs on the backend as models/rerank with its onnx/model_quantized.onnx
+RERANK = ("Horizon-Labs/multilingual-reranker-small", "71cee4be46041e0d204350b57189e5903fe735e1")
 MAX_TOKENS = 512  # onnxMaxSeq
 
 TEXTS = [
