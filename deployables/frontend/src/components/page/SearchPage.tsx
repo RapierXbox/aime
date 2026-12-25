@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Message } from "@/bindings";
+import type { AimeError, Message, SearchIndex } from "@/bindings";
 import SearchIndexStatus from "@/components/SearchIndexStatus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,8 +42,16 @@ const Result: React.FC<{
   </li>
 );
 
-const Results: React.FC<{ query: string }> = ({ query }) => {
+const Results: React.FC<{ query: string; index: SearchIndex }> = ({
+  query,
+  index: { indexed, total, state },
+}) => {
   const results = useQuery(searchQuery(query));
+  // whether the shown result is from before all mail was indexed
+  const busy = state.kind !== "Idle";
+  const [wasBusy, setWasBusy] = useState(busy);
+  if (results.isFetching && wasBusy) setWasBusy(false);
+  else if (!results.isFetching && busy && !wasBusy) setWasBusy(true);
   const selectEmail = useNavigationStore((state) => state.selectEmail);
   const selected = useNavigationStore((state) =>
     state.rightPanel?.view === "email" ? state.rightPanel : null,
@@ -51,16 +59,37 @@ const Results: React.FC<{ query: string }> = ({ query }) => {
 
   if (results.isFetching)
     return <p className="px-2 text-sm text-shimmer">Searching…</p>;
+  const nothing = results.data?.length === 0;
+  const rebuilding =
+    (results.error as AimeError | null)?.kind === "IndexRebuilding";
+  // searching costs credits, so it is up to the user to do it again
+  if ((nothing || rebuilding) && wasBusy && !busy)
+    return (
+      <div className="px-2 flex flex-col items-start gap-2">
+        <p role="status" className="text-sm text-muted-foreground">
+          Indexing has finished since this search.
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void results.refetch()}
+        >
+          Search again
+        </Button>
+      </div>
+    );
   if (results.error)
     return (
       <div className="px-2">
         <QueryError query={results} />
       </div>
     );
-  if (results.data?.length === 0)
+  if (nothing)
     return (
       <p className="px-2 text-sm text-muted-foreground">
-        Nothing found in the mails that are indexed.
+        {busy && indexed < total
+          ? `Nothing found yet, only ${indexed} of ${total} mails are indexed.`
+          : "Nothing found in the mails that are indexed."}
       </p>
     );
   return (
@@ -131,7 +160,7 @@ export default function SearchPage({ query }: { query: string }) {
           <SearchIndexStatus index={index.data} />
         </div>
       )}
-      {query !== "" && <Results query={query} />}
+      {query !== "" && <Results key={query} query={query} index={index.data} />}
     </div>
   );
 }
