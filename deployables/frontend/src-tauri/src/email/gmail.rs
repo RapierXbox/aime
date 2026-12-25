@@ -6,6 +6,7 @@ use std::{
 
 use base64::prelude::*;
 use base64::Engine;
+use charset::Charset;
 use google_gmail1::api::{MessagePartBody, MessagePartHeader};
 use google_gmail1::{
     api::MessagePart,
@@ -164,9 +165,9 @@ impl GmailClient {
         let thread_id = msg.thread_id;
 
         let date_header = header_map.remove("date");
-        let from_addr = header_map.remove("from");
-        let to_addrs = header_map.remove("to");
-        let cc_addrs = header_map.remove("cc");
+        let from_addr = header_map.remove("from").map(decode_addresses);
+        let to_addrs = header_map.remove("to").map(decode_addresses);
+        let cc_addrs = header_map.remove("cc").map(decode_addresses);
         let subject = header_map.remove("subject").map(|value| {
             let raw = format!("Subject: {value}\r\n\r\n");
             mailparse::parse_headers(raw.as_bytes())
@@ -283,6 +284,7 @@ impl GmailClient {
         provider_msg_id: String,
     ) -> Result<email::repo::MessageContents, AppError> {
         let mut part = part;
+        let headers = part.headers.take();
         if part.mime_type.as_deref() == Some("text/plain") {
             if let Some(body) = &mut part.body {
                 if body.data.is_none() && body.size == Some(0) && body.attachment_id.is_none() {
@@ -309,7 +311,7 @@ impl GmailClient {
         }
 
         // TODO: remove this copy, add lifetime to MessageContents
-        let body = String::from_utf8(body_data).map_err(|_| {
+        let body = decode_text(body_data, headers.as_deref()).ok_or_else(|| {
             error!("invalid UTF-8 message part for msg_id={provider_msg_id}");
             AppError::InvalidEmailBody
         })?;
@@ -332,6 +334,60 @@ impl GmailClient {
     pub async fn get_message(&self, msg_id: &str) -> Result<Message, AppError> {
         self.repo.get_message(msg_id).await
     }
+}
+
+/// Gmail undoes the transfer encoding but leaves the charset of the sender, and a lot of German
+/// mail is not utf-8. None if nothing says what the bytes are.
+fn decode_text(bytes: Vec<u8>, headers: Option<&[MessagePartHeader]>) -> Option<String> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Some(text),
+        Err(e) => e.into_bytes(),
+    };
+    let content_type = headers?.iter().find_map(|h| {
+        let name = h.name.as_deref()?;
+        h.value
+            .as_deref()
+            .filter(|_| name.eq_ignore_ascii_case("content-type"))
+    })?;
+    let declared = mailparse::parse_content_type(content_type)
+        .params
+        .remove("charset");
+    // 8 bit text that calls itself ascii or nothing is windows-1252 nearly always
+    let charset = declared
+        .filter(|it| !it.eq_ignore_ascii_case("us-ascii"))
+        .and_then(|it| Charset::for_label(it.as_bytes()))
+        .or_else(|| Charset::for_label(b"windows-1252"))?;
+    Some(charset.decode(&bytes).0.into_owned())
+}
+
+/// Names with umlauts arrive as `=?utf-8?q?...?=`. They are quoted again after decoding, so a comma
+/// in a name does not turn into a second recipient.
+fn decode_addresses(value: String) -> String {
+    if !value.contains("=?") {
+        return value;
+    }
+    let raw = format!("To: {value}\r\n\r\n");
+    let Some(list) = mailparse::parse_headers(raw.as_bytes())
+        .ok()
+        .and_then(|(headers, _)| mailparse::addrparse_header(headers.first()?).ok())
+    else {
+        return value;
+    };
+    let quoted = |it: &mailparse::SingleInfo| match &it.display_name {
+        Some(name) => {
+            let name = name.replace(['\r', '\n'], " ");
+            let name = name.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{name}\" <{}>", it.addr)
+        }
+        None => it.addr.clone(),
+    };
+    list.iter()
+        .flat_map(|address| match address {
+            mailparse::MailAddr::Single(it) => vec![quoted(it)],
+            mailparse::MailAddr::Group(group) => group.addrs.iter().map(quoted).collect(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // TODO: extract into (own) Gmail struct that has Gmail::full_sync and contains all relevant state
@@ -713,6 +769,43 @@ mod tests {
             let result = GmailClient::parse_message(c.msg);
             assert_eq!(result.is_ok(), c.expect_ok, "case failed: {}", c.name);
         }
+    }
+
+    #[test]
+    fn mail_in_other_charsets_is_read() {
+        let latin = b"Gr\xfc\xdfe \x96 bis bald".to_vec();
+        let part = |content_type: &str| MessagePart {
+            headers: Some(vec![MessagePartHeader {
+                name: Some("Content-Type".into()),
+                value: Some(content_type.into()),
+            }]),
+            ..leaf("text/plain", Some(latin.clone()))
+        };
+        for content_type in [
+            "text/plain; charset=\"ISO-8859-1\"",
+            "text/plain; charset=windows-1252",
+            "text/plain; charset=us-ascii",
+            "text/plain",
+        ] {
+            let parsed = GmailClient::parse_mime_leaf(part(content_type), "m".into());
+            assert_eq!(parsed.unwrap().body, "Gr\u{fc}\u{df}e \u{2013} bis bald");
+        }
+    }
+
+    #[test]
+    fn encoded_names_are_decoded_and_stay_one_address() {
+        let decoded = decode_addresses(
+            "=?utf-8?q?M=C3=BCller=2C_J=C3=BCrgen?= <j@example.com>, b@example.com".into(),
+        );
+        assert_eq!(
+            decoded,
+            "\"M\u{fc}ller, J\u{fc}rgen\" <j@example.com>, b@example.com"
+        );
+        let parsed = crate::email::drafts::model::parse_addresses(&decoded).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "M\u{fc}ller, J\u{fc}rgen");
+        // left alone when there is nothing to decode
+        assert_eq!(decode_addresses("A <a@b.de>".into()), "A <a@b.de>");
     }
 
     #[test]
