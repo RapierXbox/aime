@@ -681,11 +681,13 @@ async fn backups_of_other_versions_and_systems() {
                  DROP TRIGGER message_body_added;
                  DROP TABLE message_embeddings;
                  DROP TABLE settings;
+                 DROP INDEX idx_messages_list;
                  DELETE FROM _sqlx_migrations WHERE version >= 6;";
     assert_eq!(change(older).await, Ok(()));
     // before failed tries of the search were counted
     let older = "ALTER TABLE message_embeddings DROP COLUMN retry_at;
                  ALTER TABLE message_embeddings DROP COLUMN tries;
+                 DROP INDEX idx_messages_list;
                  DELETE FROM _sqlx_migrations WHERE version >= 7;";
     assert_eq!(change(older).await, Ok(()));
 
