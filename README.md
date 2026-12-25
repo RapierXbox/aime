@@ -112,7 +112,7 @@ and the rest into `aime_group` or `aime_host`:
 ```
 llm:
   backends:
-    claude: {type: anthropic}
+    claude: {type: anthropic, user_profiles: true}
   models:
     standard:
       backend: claude
@@ -126,6 +126,12 @@ llm:
       cache_write_price: 500000000
 ```
 without ansible it is the same as json in `LLM_BACKENDS`, `LLM_MODELS` and `LLM_API_KEYS`, see `deployables/backend/.env.example`. this model keeps what is sent to it for 30 days at anthropic, that belongs into the privacy policy.
+
+`user_profiles` tells anthropic which calls belong to the same account, so it can block one bad user and not our whole key. it is off if you leave it out. every account gets a random id there with its first call, no address and no name, and it is deleted there about 15 minutes after the account.
+- the key has to be allowed to make profiles (developer role or higher). if it is not, the calls work but go out without one, and the log says `chat call goes out without a user profile`
+- the ids belong to the organization of the key. for a key of another one give the backend another name too, or every call fails
+- after copying a database to another server run `DELETE FROM llm_profiles;` in the copy. otherwise accounts deleted there lose their profile here
+- take a backend out only when its deleted accounts are cleaned up, the server cannot delete profiles without its key
 
 a credit has no value in money yet, so decide first what one is worth. then a price is: dollars per million tokens / dollars per credit * 1000000, plus whatever you want on top. the example says 1 credit = 1 cent and nothing on top: claude takes 4 $ for a million input tokens, 4 / 0.01 * 1000000 = 400000000. output is 20 $, reading from the cache 0.20 $ and writing to it 5 $.
 new accounts can spend their start credits on this too, with these prices 250 credits are 2.50 $ of real money for everybody who signs up.

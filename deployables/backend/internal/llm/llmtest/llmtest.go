@@ -54,8 +54,9 @@ type Server struct {
 	answer func(Call) Answer
 	closed chan struct{}
 
-	mu    sync.Mutex
-	calls []Call
+	mu       sync.Mutex
+	calls    []Call
+	profiles profileBook
 }
 
 // Anthropic speaks the messages api
@@ -85,6 +86,9 @@ func start(t *testing.T, answer func(Call) Answer, write func(*stream, Call, Ans
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		call := Call{Path: r.URL.Path, Header: r.Header.Clone(), Raw: string(raw)}
+		if s.profile(w, r, call) {
+			return
+		}
 		if err := json.Unmarshal(raw, &call.Body); err != nil {
 			t.Errorf("the request is not json: %v", err)
 		}

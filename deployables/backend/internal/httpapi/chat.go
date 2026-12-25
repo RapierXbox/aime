@@ -166,6 +166,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Profile = s.chatProfile(ctx, accountID, model)
 	answer := &chatWriter{w: w, rc: http.NewResponseController(w), stream: body.Stream}
 	res, err := s.runChat(ctx, model, req, answer)
 	if err != nil {
@@ -173,7 +174,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, llm.ErrUnavailable) {
 			level = s.Log.Error // stays like this until the operator does something
 		}
-		level("chat call failed", "error", err, "model", model.Name, "backend", model.Backend, "started", res.Started)
+		level("chat call failed", "error", err, "model", model.Name, "backend", model.Backend, "started", res.Started, "profile", req.Profile != "")
 	}
 	if err != nil && !res.Started {
 		s.releaseHold(ctx, accountID, hold)

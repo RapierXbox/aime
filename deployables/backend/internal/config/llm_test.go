@@ -51,6 +51,10 @@ func TestLLMSettings(t *testing.T) {
 	if m := l.Models["standard"]; m != want {
 		t.Errorf("standard is %+v", m)
 	}
+	on, err := loadWith(t, strings.Replace(goodBackends, `"anthropic"`, `"anthropic", "user_profiles": true`, 1), goodModels, goodKeys)
+	if err != nil || !on.Backends["claude"].UserProfiles {
+		t.Errorf("no user profiles: %v", err)
+	}
 	if l.AccountDayCredits != 100 || l.DayCredits != 1000 || l.MonthCredits != 10_000 || l.Concurrency != 16 ||
 		l.AccountConcurrency != 2 || l.AccountPerMinute != 10 || l.MaxBodyKB != 128 || l.Timeout != 10*time.Minute {
 		t.Errorf("unexpected defaults: %+v", l)
@@ -93,6 +97,7 @@ func TestBadLLMSettingsStopTheStart(t *testing.T) {
 		"bad backend name":      {`{"My Claude": {"type": "anthropic"}}`, good, `{"My Claude": "secret-key"}`, "not a good name"},
 		"not our server":        {backend(`{"type": "anthropic", "external": false}`), good, goodKeys, "external"},
 		"no url":                {backend(`{"type": "openai"}`), good, "", "needs an url"},
+		"profiles elsewhere":    {backend(`{"type": "openai", "url": "https://example.com/v1", "user_profiles": true}`), good, "", "user_profiles"},
 		"url without scheme":    {backend(`{"type": "openai", "url": "llama:8080/v1"}`), good, "", "bad url"},
 		"login in the url":      {backend(`{"type": "openai", "url": "https://a:secret-key@llama/v1"}`), good, "", "bad url"},
 		"mail over plain http":  {backend(`{"type": "openai", "url": "http://example.com/v1"}`), good, "", "plain http"},

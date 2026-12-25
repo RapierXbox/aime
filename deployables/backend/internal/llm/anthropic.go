@@ -55,6 +55,9 @@ func (b *anthropicBackend) chat(ctx context.Context, m *Model, req Request, emit
 	if m.Effort != "" {
 		params.OutputConfig.Effort = anthropic.OutputConfigEffort(m.Effort)
 	}
+	if req.Profile != "" {
+		params.UserProfileID = anthropic.String(req.Profile)
+	}
 
 	stream := b.client.Messages.NewStreaming(ctx, params)
 	defer func() { _ = stream.Close() }()

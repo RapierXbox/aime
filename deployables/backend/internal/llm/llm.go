@@ -29,6 +29,7 @@ type Request struct {
 	System    string
 	Messages  []Message // user and assistant take turns, a user is first and last
 	MaxTokens int64     // thinking counts as well
+	Profile   string    // who is asking, see Profiles. empty = the backend is not told
 }
 
 // Piece is the next part of an answer
@@ -104,7 +105,8 @@ type backend interface {
 
 // Proxy has all models that are set up
 type Proxy struct {
-	models map[string]*Model
+	backends map[string]backend
+	models   map[string]*Model
 }
 
 // New gives nil if there is nothing set up
@@ -112,17 +114,20 @@ func New(cfg *config.LLM) *Proxy {
 	if cfg == nil {
 		return nil
 	}
-	backends := map[string]backend{}
+	p := &Proxy{backends: map[string]backend{}, models: map[string]*Model{}}
 	for name, b := range cfg.Backends {
 		if b.Type == config.LLMAnthropic {
-			backends[name] = newAnthropic(b)
+			p.backends[name] = newAnthropic(b)
 		} else {
-			backends[name] = newOpenAI(b)
+			p.backends[name] = newOpenAI(b)
 		}
 	}
-	p := &Proxy{models: map[string]*Model{}}
 	for name, m := range cfg.Models {
-		p.models[name] = &Model{LLMModel: m, Name: name, External: cfg.Backends[m.Backend].External, backend: backends[m.Backend]}
+		model := &Model{LLMModel: m, Name: name, External: cfg.Backends[m.Backend].External, backend: p.backends[m.Backend]}
+		if cfg.Backends[m.Backend].UserProfiles {
+			model.Profiles = p.Profiles(m.Backend)
+		}
+		p.models[name] = model
 	}
 	return p
 }
@@ -144,7 +149,8 @@ func (p *Proxy) Models() []*Model {
 type Model struct {
 	config.LLMModel
 	Name     string
-	External bool // the text leaves our own server
+	External bool     // the text leaves our own server
+	Profiles Profiles // nil = its calls go out without one
 	backend  backend
 }
 

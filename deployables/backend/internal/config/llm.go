@@ -39,6 +39,8 @@ type LLMBackend struct {
 	URL      string
 	Key      string
 	External bool // the text leaves our own server
+
+	UserProfiles bool // anthropic only, tell it which calls belong to the same account
 }
 
 type LLMModel struct {
@@ -59,6 +61,8 @@ type (
 		Type     string `json:"type"`
 		URL      string `json:"url"`
 		External *bool  `json:"external"`
+
+		UserProfiles bool `json:"user_profiles"`
 	}
 	llmModelSetting struct {
 		Backend         string `json:"backend"`
@@ -181,7 +185,7 @@ func readSetting(key string, v any) error {
 }
 
 func (b llmBackendSetting) check(name, key string) (LLMBackend, error) {
-	out := LLMBackend{Type: b.Type, URL: strings.TrimSuffix(b.URL, "/"), Key: key, External: b.External == nil || *b.External}
+	out := LLMBackend{Type: b.Type, URL: strings.TrimSuffix(b.URL, "/"), Key: key, External: b.External == nil || *b.External, UserProfiles: b.UserProfiles}
 	if !llmName.MatchString(name) {
 		return out, errors.New("is not a good name (lower case letters, digits, . _ -)")
 	}
@@ -196,6 +200,9 @@ func (b llmBackendSetting) check(name, key string) (LLMBackend, error) {
 	case LLMOpenAI:
 		if b.URL == "" {
 			return out, errors.New("needs an url like http://llama:8080/v1")
+		}
+		if b.UserProfiles {
+			return out, errors.New("cannot have user_profiles, only anthropic knows them")
 		}
 	default:
 		return out, fmt.Errorf("needs a type, %s or %s", LLMAnthropic, LLMOpenAI)

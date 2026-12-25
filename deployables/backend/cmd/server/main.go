@@ -108,6 +108,9 @@ func main() {
 		logger.Info("chat calls are on", "models", len(config.LLM.Models), "account_day_credits", config.LLM.AccountDayCredits, "day_credits", config.LLM.DayCredits, "month_credits", config.LLM.MonthCredits)
 	}
 	api := httpapi.New(config, store, logger, m, encoder, ledger, blobDir)
+	if config.LLM != nil {
+		go runProfileSweep(ctx, api)
+	}
 
 	// both end a request that is still being worked on, so they must not undercut the model.
 	// backups and chat calls take longer and set their own
@@ -195,6 +198,21 @@ func runStorageBilling(ctx context.Context, ledger *billing.Ledger, m *metrics.M
 		} else if rep.Accounts > 0 {
 			logger.Info("storage billing pass", "accounts", rep.Accounts, "microcredits", rep.Microcredits)
 		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runProfileSweep(ctx context.Context, api *httpapi.Server) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	for {
+		sweepCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		api.SweepProfiles(sweepCtx)
+		cancel()
 		select {
 		case <-ctx.Done():
 			return
