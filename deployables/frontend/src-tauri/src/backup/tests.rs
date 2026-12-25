@@ -810,7 +810,9 @@ async fn end_to_end_with_a_real_backend() {
         }
         assert!(made < 50, "there is no limit");
     };
-    assert_eq!(refused, AimeError::BackupLimit);
+    // whichever comes first, BACKUP_MAX_VERSIONS or BACKUP_ACCOUNT_CAP_GB
+    let limits = [AimeError::BackupLimit, AimeError::AccountFull];
+    assert!(limits.contains(&refused), "{refused:?}");
     laptop.backups.delete(list[1].id).await.unwrap();
     laptop.backups.delete(list[1].id).await.unwrap();
     desktop
