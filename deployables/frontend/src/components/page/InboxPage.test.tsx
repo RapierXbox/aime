@@ -3,6 +3,7 @@ import { act, cleanup, configure, fireEvent, render, screen, waitFor } from "@te
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands, type Message } from "@/bindings";
 import { useNavigationStore } from "@/lib/NavigationStore";
+import { useSyncStore } from "@/lib/SyncStore";
 import InboxPage from "./InboxPage";
 
 vi.mock("@/bindings", () => ({ commands: { listMessages: vi.fn() } }));
@@ -82,6 +83,51 @@ describe("InboxPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await screen.findByText("second");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows mails as they come in while a sync runs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useSyncStore.setState({
+      byAccount: {
+        "1": { status: "syncing", progress: 0, statusMessage: null },
+      },
+    });
+    vi.mocked(commands.listMessages)
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValue(page([message("first")]));
+    show();
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    await screen.findByText("first");
+    expect(screen.queryByText(/No mail here/)).toBeNull();
+    // and no more once it has ended
+    act(() => useSyncStore.setState({ byAccount: {} }));
+    const calls = vi.mocked(commands.listMessages).mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(20000));
+    expect(commands.listMessages).toHaveBeenCalledTimes(calls);
+    vi.useRealTimers();
+  });
+
+  it("waits longer after a slow reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useSyncStore.setState({
+      byAccount: {
+        "1": { status: "syncing", progress: 0, statusMessage: null },
+      },
+    });
+    vi.mocked(commands.listMessages).mockImplementation(
+      () =>
+        new Promise((done) =>
+          setTimeout(() => done(page([message("first")])), 2000),
+        ),
+    );
+    show();
+    // the first load, then a reload from 5 to 7 s. the next one is 18 s after that
+    await act(() => vi.advanceTimersByTimeAsync(20000));
+    expect(commands.listMessages).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(commands.listMessages).toHaveBeenCalledTimes(3);
+    useSyncStore.setState({ byAccount: {} });
+    vi.useRealTimers();
   });
 
   it("opens mails with the arrow keys and stops at both ends", async () => {
