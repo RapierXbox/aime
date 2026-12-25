@@ -87,6 +87,17 @@ services:
       BACKUP_TOTAL_CAP_GB: ${BACKUP_TOTAL_CAP_GB:-0}
       PASSKEY_RP_ID: ${PASSKEY_RP_ID:-} # empty = passkeys are off
       PASSKEY_ORIGINS: ${PASSKEY_ORIGINS:-}
+      LLM_BACKENDS: ${LLM_BACKENDS:-} # these three empty = /v1/chat is off, see the readme
+      LLM_MODELS: ${LLM_MODELS:-}
+      LLM_API_KEYS: ${LLM_API_KEYS:-}
+      LLM_ACCOUNT_DAY_CREDITS: ${LLM_ACCOUNT_DAY_CREDITS:-100}
+      LLM_DAY_CREDITS: ${LLM_DAY_CREDITS:-1000}
+      LLM_MONTH_CREDITS: ${LLM_MONTH_CREDITS:-10000}
+      LLM_CONCURRENCY: ${LLM_CONCURRENCY:-16}
+      LLM_ACCOUNT_CONCURRENCY: ${LLM_ACCOUNT_CONCURRENCY:-2}
+      LLM_ACCOUNT_PER_MINUTE: ${LLM_ACCOUNT_PER_MINUTE:-10}
+      LLM_MAX_BODY_KB: ${LLM_MAX_BODY_KB:-128}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-10m}
       # the login goes in through the PG vars, in the url special characters would need escaping
       DATABASE_URL: postgres://db:5432/?sslmode=disable
       PGUSER: ${POSTGRES_USER:-aime}

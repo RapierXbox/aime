@@ -150,6 +150,15 @@ jobs:
             fi
             grep -q 'has to be a list of ip addresses' /tmp/bad.log || { cat /tmp/bad.log; exit 1; }
           done
+          for bad in '{"backends": {"claude": {"type": "anthropic"}}}' '{"backends": {"claude": {"type": "claude"}}, "models": {"a": {"backend": "claude"}}}' \
+            '{"backends": {"claude": {"type": "anthropic"}}, "models": {"a": {"backend": "claude"}}}' \
+            '{"backends": {"own": {"type": "openai"}}, "models": {"a": {"backend": "other"}}}' \
+            '{"backends": {"own": {"type": "openai"}}, "models": {"a": {"backend": "own", "model": "any"}}}' '{"day_credits": 0}' '{"timeout": 10}'; do
+            if ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e "{\"aime_group\": {\"env\": \"int\", \"llm\": $bad}}" > /tmp/bad.log; then
+              echo "deployed with $bad"; exit 1
+            fi
+            grep -q 'aime.llm needs backends' /tmp/bad.log || { cat /tmp/bad.log; exit 1; }
+          done
         working-directory: ansible
 
       # the images of the stack once more, with a second proxy in front of caddy
@@ -174,9 +183,24 @@ jobs:
           grep -E '^aime-int .* changed=0 .* failed=0' /tmp/second.log
         working-directory: ansible
 
+      # the model is never called here, starting with these settings is enough
       - name: A changed config reaches the running containers
         run: |
-          ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e '{"aime_group": {"env": "int", "backup": {"max_mb": 4000}}}'
+          cat > changed.yml << 'EOF'
+          vault_llm_api_keys: {claude: 'k''e$y', other: not-used}
+          aime_group:
+            env: int
+            backup: {max_mb: 4000}
+            llm:
+              backends:
+                claude: {type: anthropic}
+              models:
+                standard: {backend: claude, model: claude-opus-5-6, context_tokens: 1000000, max_tokens: 8192, input_price: 400000000,
+                  output_price: 2000000000, cache_read_price: 20000000, cache_write_price: 500000000}
+          EOF
+          ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e @changed.yml
+          docker exec aime-backend-1 printenv LLM_API_KEYS | jq -e '. == {"claude": "k'"'"'e$y"}'
+          docker logs aime-backend-1 2>&1 | grep '"msg":"chat calls are on"'
           docker exec aime-caddy-1 grep 'max_size 4000MiB' /etc/caddy/Caddyfile
           docker exec aime-backend-1 printenv BILLING_ENFORCE | grep -x true # the default, prod has nothing else
           ../.github/scripts/check-stack.sh "$WG_IP"
