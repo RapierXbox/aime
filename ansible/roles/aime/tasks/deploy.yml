@@ -38,6 +38,13 @@
       - aime.llm.models is mapping
       - aime.llm.api_keys is mapping
       - (aime.llm.backends | length > 0) == (aime.llm.models | length > 0)
+      - aime.llm.models.values() | selectattr('model', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('context_tokens', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('max_tokens', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('input_price', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('output_price', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('cache_read_price', 'defined') | list | length == aime.llm.models | length
+      - aime.llm.models.values() | selectattr('cache_write_price', 'defined') | list | length == aime.llm.models | length
       - aime.llm.models.values() | map(attribute='backend') | difference(aime.llm.backends) | length == 0
       - aime.llm.backends.values() | map(attribute='type') | difference(['anthropic', 'openai']) | length == 0
       - >-
@@ -50,6 +57,7 @@
       - aime.llm.timeout | string is match('^[1-9][0-9]*[ms]$')
     fail_msg: >-
       aime.llm needs backends (type anthropic or openai) and models that name one of them, or neither.
+      every model needs model, context_tokens, max_tokens, input_price, output_price, cache_read_price, cache_write_price and backend.
       an anthropic backend needs its key in vault_llm_api_keys, and all limits are whole numbers above 0
 
 - name: Ensure app directory exists

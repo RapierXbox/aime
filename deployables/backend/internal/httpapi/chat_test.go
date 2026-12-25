@@ -493,3 +493,27 @@ func TestHeartbeatWhileTheModelThinks(t *testing.T) {
 	a.want(200, "POST", "/v1/chat", d.token, question("small", false))
 	a.checkChat()
 }
+
+type deadlines struct {
+	*httptest.ResponseRecorder
+	write []time.Time
+}
+
+func (d *deadlines) SetReadDeadline(time.Time) error { return nil }
+
+func (d *deadlines) SetWriteDeadline(t time.Time) error {
+	d.write = append(d.write, t)
+	return nil
+}
+
+func TestSlowReaderCannotHoldACallPastItsEnd(t *testing.T) {
+	w := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+	until := time.Now().Add(time.Second)
+	c := &chatWriter{w: w, rc: http.NewResponseController(w), stream: true, until: until}
+	c.event("text", map[string]string{"text": "a"})
+	c.until = time.Now().Add(time.Hour)
+	c.event("text", map[string]string{"text": "b"})
+	if len(w.write) != 2 || !w.write[0].Equal(until) || time.Until(w.write[1]) > chatWriteTimeout {
+		t.Errorf("write deadlines %v, the call ends at %v", w.write, until)
+	}
+}

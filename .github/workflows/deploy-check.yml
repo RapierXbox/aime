@@ -125,7 +125,8 @@ jobs:
           done
           for bad in '{"backends": {"claude": {"type": "anthropic"}}}' '{"backends": {"claude": {"type": "claude"}}, "models": {"a": {"backend": "claude"}}}' \
             '{"backends": {"claude": {"type": "anthropic"}}, "models": {"a": {"backend": "claude"}}}' \
-            '{"backends": {"own": {"type": "openai"}}, "models": {"a": {"backend": "other"}}}' '{"day_credits": 0}' '{"timeout": 10}'; do
+            '{"backends": {"own": {"type": "openai"}}, "models": {"a": {"backend": "other"}}}' \
+            '{"backends": {"own": {"type": "openai"}}, "models": {"a": {"backend": "own", "model": "any"}}}' '{"day_credits": 0}' '{"timeout": 10}'; do
             if ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e "{\"aime_group\": {\"env\": \"int\", \"llm\": $bad}}" > /tmp/bad.log; then
               echo "deployed with $bad"; exit 1
             fi

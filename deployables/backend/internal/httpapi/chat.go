@@ -166,7 +166,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	answer := &chatWriter{w: w, rc: http.NewResponseController(w), stream: body.Stream}
+	answer := &chatWriter{w: w, rc: http.NewResponseController(w), stream: body.Stream,
+		until: time.Now().Add(s.Cfg.LLM.Timeout + chatWriteTimeout)}
 	res, err := s.runChat(ctx, model, req, answer)
 	if err != nil {
 		level := s.Log.Warn
@@ -386,6 +387,9 @@ type chatWriter struct {
 	rc     *http.ResponseController
 	stream bool
 	text   strings.Builder // only without stream
+	// no write goes past it. a client that reads very slowly would hold the call, and its place among the
+	// calls at once, far longer than the timeout and the hold last
+	until time.Time
 
 	mu   sync.Mutex // the heartbeat writes from its own goroutine
 	open bool
@@ -452,7 +456,11 @@ func (c *chatWriter) write(event string) {
 // the request in the middle of the answer
 func (c *chatWriter) extend() {
 	_ = c.rc.SetReadDeadline(time.Time{})
-	_ = c.rc.SetWriteDeadline(time.Now().Add(chatWriteTimeout))
+	deadline := time.Now().Add(chatWriteTimeout)
+	if deadline.After(c.until) {
+		deadline = c.until
+	}
+	_ = c.rc.SetWriteDeadline(deadline)
 }
 
 // heartbeat sends a comment while nothing else happens, clients skip those. returns how to stop it

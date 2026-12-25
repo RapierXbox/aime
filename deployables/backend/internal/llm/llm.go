@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/http"
 	"slices"
 	"time"
 
@@ -106,6 +107,9 @@ type backend interface {
 type Proxy struct {
 	models map[string]*Model
 }
+
+// a redirect would carry the prompt, and the key in a header of its own, to a server that is not in the settings
+var httpClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // New gives nil if there is nothing set up
 func New(cfg *config.LLM) *Proxy {
