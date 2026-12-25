@@ -5,7 +5,8 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 use sqlx::sqlite::SqlitePoolOptions;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use super::*;
+use super::{index::Failures, store::MAX_TRIES, *};
+use crate::aime::tests::{real_client, PASSWORD};
 
 /// One dimension per topic
 const TOPICS: [&str; 3] = ["invoice", "holiday", "football"];
@@ -23,7 +24,6 @@ struct Model {
     poison: Option<&'static str>,
     /// more texts than this time out
     too_many: Option<usize>,
-    rerank_fails: bool,
     /// the user turns the search off while the next call is on the way
     turns_off: Mutex<Option<DbPool>>,
 }
@@ -76,19 +76,6 @@ impl Embedder for Fake {
     }
 }
 
-#[async_trait]
-impl Reranker for Fake {
-    /// prefers short mails
-    async fn rerank(&self, _query: &str, docs: &[String]) -> Result<Vec<usize>, AimeError> {
-        if self.0.rerank_fails {
-            return Err(AimeError::Server { status: 504 });
-        }
-        let mut order: Vec<usize> = (0..docs.len()).collect();
-        order.sort_by_key(|&i| docs[i].len());
-        Ok(order)
-    }
-}
-
 struct Setup {
     search: Arc<MailSearch>,
     model: Arc<Model>,
@@ -115,7 +102,6 @@ impl Setup {
         let (send, changes) = unbounded_channel();
         let search = MailSearch::new(
             db.clone(),
-            Box::new(Fake(model.clone())),
             Box::new(Fake(model.clone())),
             Box::new(move |status| {
                 let _ = send.send(status);
@@ -168,7 +154,10 @@ impl Setup {
 
     async fn index(&self) {
         self.search.store.set_enabled(true).await.unwrap();
-        self.search.index_pending(&mut 0).await.unwrap();
+        self.search
+            .index_pending(&mut Failures::default())
+            .await
+            .unwrap();
     }
 
     async fn find(&self, query: &str) -> Vec<String> {
@@ -274,6 +263,57 @@ async fn one_bad_mail_does_not_stop_the_others() {
     let status = it.search.status();
     assert_eq!((status.indexed, status.total), (8, 9));
     assert_eq!(status.state, SearchIndexState::Idle);
+
+    // every try costs credits, so it is given up at some point
+    let calls = || it.model.batches.lock().unwrap().len();
+    let before = calls();
+    it.index().await;
+    assert_eq!(calls(), before, "not again right away");
+    for _ in 1..MAX_TRIES {
+        it.sql("UPDATE message_embeddings SET retry_at = 0").await;
+        let before = calls();
+        it.index().await;
+        assert_eq!(calls(), before + 2, "the mail and another text");
+    }
+    it.sql("UPDATE message_embeddings SET retry_at = 0").await;
+    let before = calls();
+    it.index().await;
+    assert_eq!(calls(), before);
+    let status = it.search.status();
+    assert_eq!((status.indexed, status.total), (8, 9));
+    assert_eq!(it.find("invoice").await.len(), 8);
+
+    // another model may be able to handle it
+    *it.model.name.lock().unwrap() = "new".into();
+    it.find("invoice").await;
+    let before = calls();
+    it.index().await;
+    assert!(calls() > before + 2);
+    assert_eq!(it.search.status().indexed, 8);
+
+    // and so may be another text
+    it.sql("UPDATE message_contents SET body = 'invoice' WHERE body = 'poison'")
+        .await;
+    it.index().await;
+    assert_eq!(it.search.status().indexed, 9);
+}
+
+#[tokio::test]
+async fn answers_that_make_no_sense_are_not_paid_forever() {
+    let mut failures = Failures::default();
+    let mut pause = |e| failures.retry_in_secs(&e);
+    assert_eq!(pause(AimeError::Unreachable), Some(15));
+    assert_eq!(pause(AimeError::BadResponse), Some(30));
+    assert_eq!(pause(AimeError::BadResponse), Some(60));
+    assert_eq!(pause(AimeError::BadResponse), None);
+    assert_eq!(pause(AimeError::BadResponse), None, "one try per click");
+
+    // a batch that works starts over
+    let it = Setup::new(Model::default()).await;
+    it.add("a", 1, "invoice").await;
+    it.search.store.set_enabled(true).await.unwrap();
+    it.search.index_pending(&mut failures).await.unwrap();
+    assert_eq!(failures.retry_in_secs(&AimeError::BadResponse), Some(15));
 }
 
 #[tokio::test]
@@ -288,7 +328,7 @@ async fn a_broken_server_is_not_taken_for_a_bad_mail() {
         it.add(&i.to_string(), i, "invoice").await;
     }
     it.search.store.set_enabled(true).await.unwrap();
-    let result = it.search.index_pending(&mut 0).await;
+    let result = it.search.index_pending(&mut Failures::default()).await;
     assert_eq!(result, Err(AimeError::Server { status: 500 }));
     // 4, 2, 1 and the check with another text
     assert_eq!(*it.model.batches.lock().unwrap(), [4, 2, 1, 1]);
@@ -320,7 +360,7 @@ async fn the_index_follows_the_mail() {
 
     it.sql("DELETE FROM messages WHERE provider_msg_id = 'a'")
         .await;
-    assert_eq!(it.search.store.count().await.unwrap(), 1);
+    assert_eq!(it.search.store.count().await.unwrap(), (1, 1));
 
     // the same text again changes nothing, another one does
     it.sql("UPDATE message_contents SET body = 'holiday'").await;
@@ -364,33 +404,22 @@ async fn mail_without_text_is_done_without_a_vector() {
 }
 
 #[tokio::test]
-async fn results_are_the_closest_mails_in_the_order_of_the_reranker() {
-    let mut it = Setup::new(Model::default()).await;
+async fn results_are_the_closest_mails() {
+    let it = Setup::new(Model::default()).await;
     for i in 0..RESULTS as i64 {
         it.add(&format!("other{i}"), i, "football").await;
     }
-    it.add("long", 100, "invoice for the new roof").await;
-    it.add("short", 101, "invoice").await;
+    it.add("a", 100, "invoice for the new roof").await;
+    it.add("b", 101, "invoice invoice").await;
     it.add("trash", 102, "invoice").await;
     it.index().await;
     it.label("trash", "TRASH").await;
 
     let found = it.find("invoice").await;
     assert_eq!(found.len(), RESULTS);
-    assert!(found.contains(&"long".into()) && found.contains(&"short".into()));
+    assert_eq!(found[..2], ["b", "a"]);
     assert!(!found.contains(&"trash".into()));
     assert!(it.find("  ").await.is_empty());
-
-    // without the reranker the similarity has to do
-    let model = Model {
-        rerank_fails: true,
-        ..Default::default()
-    };
-    it = Setup::new(model).await;
-    it.add("a", 1, "football").await;
-    it.add("b", 2, "invoice").await;
-    it.index().await;
-    assert_eq!(it.find("invoice").await, ["b", "a"]);
 }
 
 #[tokio::test]
@@ -428,10 +457,83 @@ async fn a_batch_that_waits_for_its_turn_is_dropped_when_turned_off() {
     it.search.store.set_enabled(true).await.unwrap();
     let turn = it.search.turn.lock().await;
     let search = it.search.clone();
-    let indexer = tokio::spawn(async move { search.index_pending(&mut 0).await });
+    let indexer = tokio::spawn(async move { search.index_pending(&mut Failures::default()).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
     it.search.set_enabled(false).await.unwrap();
     drop(turn);
     indexer.await.unwrap().unwrap();
     assert!(it.model.batches.lock().unwrap().is_empty());
+}
+
+struct Real(Arc<AimeClient>);
+
+#[async_trait]
+impl Embedder for Real {
+    fn max_batch(&self) -> usize {
+        16
+    }
+
+    async fn embed(&self, texts: &[String]) -> Result<Embeddings, AimeError> {
+        self.0.embed(texts).await
+    }
+}
+
+const MAILS: [(&str, &str); 12] = [
+    ("roof", "Für die Ausbesserung der Ziegel und das Abdichten am Kamin berechnen wir 1.340 Euro. Bitte überweisen Sie den Betrag innerhalb von 14 Tagen."),
+    ("dentist", "This is a reminder of your check-up and cleaning on Thursday at 8:30. Please cancel at least 24 hours before."),
+    ("school", "Liebe Eltern, am Dienstag um 19 Uhr treffen wir uns im Musikraum. Themen sind die Klassenfahrt und die Wahl der Elternvertretung."),
+    ("flight", "Your departure to Lisbon has moved to 14:20. Your seat stays the same, check in opens one day before."),
+    ("water", "Wir haben Ihre Meldung zum geplatzten Rohr in der Küche erhalten. Ein Gutachter sieht sich den Schaden an den Schränken an."),
+    ("cake", "Mein Schatz, hier endlich das Rezept: Mehl, Butter, Zucker, ein Ei, säuerliche Äpfel und etwas Zimt. Eine Stunde backen."),
+    ("salary", "Hi, HR approved your raise. From July on you will get 4 percent more every month."),
+    ("sick", "Guten Morgen, ich liege mit Fieber im Bett und kann heute nicht arbeiten. Den Termin mit dem Kunden übernimmt Miriam."),
+    ("password", "Someone asked for a new password for your account. If it was not you, ignore this message."),
+    ("release", "Hallo Team, das Deployment ist durch. The new version is live, please check the dashboard und meldet euch, wenn der Login wieder hängt."),
+    ("laptop", "Hi all, die neuen Notebooks sind da. Please pick yours up in room 0.17 und bringt das alte Gerät mit Netzteil mit."),
+    ("party", "Hey! Wir feiern am Samstag meinen Geburtstag im Garten 🎉 bring your friends, there will be a barbecue and live music."),
+];
+
+/// German, English and mixed mail with the models of a real backend (BACKEND=onnx, BILLING_ENFORCE=false):
+/// `AIME_E2E_URL=http://localhost:8080 cargo test --lib search -- --ignored`
+#[tokio::test]
+#[ignore = "needs a running backend"]
+async fn finds_german_and_english_mail_with_a_real_backend() {
+    let mut it = Setup::new(Model::default()).await;
+    for (i, (id, body)) in MAILS.iter().enumerate() {
+        it.add(id, i as i64, body).await;
+    }
+    // now all mail has a vector of another model
+    it.index().await;
+
+    let client = Arc::new(real_client().await);
+    it.search = Arc::new(MailSearch::new(
+        it.db.clone(),
+        Box::new(Real(client.clone())),
+        Box::new(|_| {}),
+    ));
+    assert!(it.find("Dach").await.is_empty());
+    it.index().await;
+    assert_eq!(it.search.status().indexed, MAILS.len() as u32);
+
+    for (query, id) in [
+        ("Rechnung für die Reparatur vom Dach", "roof"),
+        ("how much do I owe the roofer", "roof"),
+        ("wann muss ich zum Zahnarzt", "dentist"),
+        ("dentist appointment", "dentist"),
+        ("parents evening at school", "school"),
+        ("Elternabend", "school"),
+        ("mein Flug wurde verschoben", "flight"),
+        ("insurance claim for the burst pipe", "water"),
+        ("apple pie recipe", "cake"),
+        ("Gehaltserhöhung", "salary"),
+        ("who is ill today", "sick"),
+        ("Passwort zurücksetzen", "password"),
+        ("ist die neue Version schon online", "release"),
+        ("where do I get my new computer", "laptop"),
+        ("Einladung zum Grillen", "party"),
+    ] {
+        let found = it.find(query).await;
+        assert!(found[..3].contains(&id.to_owned()), "{query}: {found:?}");
+    }
+    client.delete_account(PASSWORD).await.unwrap();
 }

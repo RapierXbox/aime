@@ -312,23 +312,6 @@ impl AimeClient {
         Ok(embeddings)
     }
 
-    /// Positions in `docs`, the one that fits `query` best first. Same limits as `embed`.
-    pub async fn rerank(&self, query: &str, docs: &[String]) -> Result<Vec<usize>> {
-        #[derive(Deserialize)]
-        struct Reranked {
-            results: Vec<Hit>,
-        }
-        #[derive(Deserialize)]
-        struct Hit {
-            index: usize,
-        }
-
-        let body = json!({ "query": query, "docs": docs });
-        let response = self.authed(Method::POST, "/v1/rerank", Some(body)).await?;
-        let reranked: Reranked = json(response).await?;
-        Ok(reranked.results.into_iter().map(|it| it.index).collect())
-    }
-
     pub async fn backups(&self) -> Result<ServerBackups> {
         Ok(json(self.authed(Method::GET, "/v1/backups", None).await?).await?)
     }

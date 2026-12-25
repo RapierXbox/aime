@@ -14,7 +14,7 @@ type stub struct {
 	dim int
 }
 
-// bge-small dim
+// same dim as the embed model
 func newStub() *stub { return &stub{dim: 384} }
 
 func (s *stub) Embed(ctx context.Context, texts []string) (EmbedResult, error) {

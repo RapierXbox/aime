@@ -8,6 +8,7 @@ on:
       - deploy/**
       - deployables/*/Dockerfile
       - deployables/*/.dockerignore
+      - deployables/backend/internal/encode/**
       - .github/scripts/**
       - .github/workflows/deploy*.yml
   workflow_dispatch:
@@ -107,6 +108,18 @@ jobs:
 
       - name: Check the stack
         run: .github/scripts/check-stack.sh "$WG_IP"
+
+      # the pinned files against the original python models, with the runtime of the image
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: deployables/backend/go.mod
+          cache-dependency-path: deployables/backend/go.sum
+
+      - name: Check the models
+        run: |
+          docker cp -L aime-backend-1:/usr/lib/libonnxruntime.so /tmp/libonnxruntime.so
+          TEST_MODEL_DIR=/opt/aime/models ONNXRUNTIME_LIB=/tmp/libonnxruntime.so go test -tags onnx -v ./internal/encode
+        working-directory: deployables/backend
 
       - name: Second run changes nothing
         run: |

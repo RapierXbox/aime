@@ -9,6 +9,10 @@ use crate::{email::repo::Message, DbPool};
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
 const ENABLED: &str = "mail_search";
+/// For a mail that the server fails on while others work. More than one, since it may only have been slow.
+pub const MAX_TRIES: i64 = 3;
+/// Seconds until the second and the third try
+const RETRY_AFTER: (i64, i64) = (60 * 60, 24 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MailId {
@@ -46,21 +50,27 @@ impl Store {
         Ok(())
     }
 
-    /// Number of mails that are done
-    pub async fn count(&self) -> Result<i64> {
-        sqlx::query_scalar!(
-            r#"SELECT COUNT(*) AS "count!: i64" FROM message_embeddings e
-             WHERE NOT EXISTS (
-                SELECT 1 FROM message_has_label l
-                WHERE l.account_id = e.account_id AND l.provider_msg_id = e.provider_msg_id
-                    AND l.label_id IN ('SPAM', 'TRASH', 'DRAFT'))"#
+    /// Number of mails that are done and of all mails
+    pub async fn count(&self) -> Result<(i64, i64)> {
+        let count = sqlx::query!(
+            r#"SELECT COUNT(e.tries) AS "done!: i64", COUNT(*) AS "total!: i64"
+             FROM messages m
+             LEFT JOIN message_embeddings e
+                ON e.account_id = m.account_id AND e.provider_msg_id = m.provider_msg_id AND e.tries = 0
+             WHERE m.internal_date IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM message_has_label l
+                    WHERE l.account_id = m.account_id AND l.provider_msg_id = m.provider_msg_id
+                        AND l.label_id IN ('SPAM', 'TRASH', 'DRAFT'))"#
         )
         .fetch_one(&self.0)
-        .await
+        .await?;
+        Ok((count.done, count.total))
     }
 
     /// Mails without a vector, newest first. Skeletons are not loaded yet, and nobody searches in
-    /// spam, trash or half written drafts.
+    /// spam, trash or half written drafts. Mails that failed are left out until it is time for the next
+    /// try, and for good after too many.
     pub async fn pending(&self) -> Result<Vec<MailId>> {
         sqlx::query_as!(
             MailId,
@@ -69,12 +79,14 @@ impl Store {
              WHERE m.internal_date IS NOT NULL
                 AND NOT EXISTS (
                     SELECT 1 FROM message_embeddings e
-                    WHERE e.account_id = m.account_id AND e.provider_msg_id = m.provider_msg_id)
+                    WHERE e.account_id = m.account_id AND e.provider_msg_id = m.provider_msg_id
+                        AND (e.tries = 0 OR e.tries >= ? OR e.retry_at > unixepoch()))
                 AND NOT EXISTS (
                     SELECT 1 FROM message_has_label l
                     WHERE l.account_id = m.account_id AND l.provider_msg_id = m.provider_msg_id
                         AND l.label_id IN ('SPAM', 'TRASH', 'DRAFT'))
-             ORDER BY m.internal_date DESC"
+             ORDER BY m.internal_date DESC",
+            MAX_TRIES
         )
         .fetch_all(&self.0)
         .await
@@ -170,6 +182,28 @@ impl Store {
         tx.commit().await
     }
 
+    /// Counts a try for a mail that the server fails on, but not on others
+    pub async fn save_failure(&self, mail: &MailId, model: &str, dim: u32) -> Result<()> {
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        drop_other_model(&mut tx, model, dim).await?;
+        sqlx::query!(
+            "INSERT INTO message_embeddings
+                (account_id, provider_msg_id, model, dim, vector, tries, retry_at)
+             SELECT account_id, provider_msg_id, ?, 0, x'', 1, unixepoch() + ? FROM messages
+             WHERE account_id = ? AND provider_msg_id = ?
+             ON CONFLICT (account_id, provider_msg_id)
+             DO UPDATE SET tries = tries + 1, retry_at = unixepoch() + ?",
+            model,
+            RETRY_AFTER.0,
+            mail.account_id,
+            mail.provider_msg_id,
+            RETRY_AFTER.1
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
+    }
+
     /// Whether vectors had to go because they came from another model
     pub async fn drop_other_model(&self, model: &str, dim: u32) -> Result<bool> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -207,13 +241,16 @@ impl Store {
 }
 
 async fn drop_other_model(db: &mut SqliteConnection, model: &str, dim: u32) -> Result<bool> {
-    let stored = sqlx::query!("SELECT model, dim FROM message_embeddings WHERE dim > 0 LIMIT 1")
-        .fetch_optional(&mut *db)
-        .await?;
-    if stored.is_none_or(|it| it.model == model && it.dim == i64::from(dim)) {
+    // a failed mail has no dim, but another model may be able to handle it
+    let stored = sqlx::query!(
+        "SELECT model, dim FROM message_embeddings WHERE dim > 0 OR tries > 0 LIMIT 1"
+    )
+    .fetch_optional(&mut *db)
+    .await?;
+    if stored.is_none_or(|it| it.model == model && [0, i64::from(dim)].contains(&it.dim)) {
         return Ok(false);
     }
-    sqlx::query!("DELETE FROM message_embeddings WHERE dim > 0")
+    sqlx::query!("DELETE FROM message_embeddings WHERE dim > 0 OR tries > 0")
         .execute(db)
         .await?;
     Ok(true)

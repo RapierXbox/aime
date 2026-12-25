@@ -19,7 +19,7 @@ type Config struct {
 	Env         string // dev | int | prod
 	Backend     string // stub | onnx | hailo
 	ModelDir    string // holds embed/ and rerank/
-	Pooling     string // cls (bge) | mean (e5, minilm)
+	Pooling     string // mean (bekko) | cls, what the embed model was trained with
 	OnnxLib     string // ONNXRUNTIME_LIB, path to the shared library
 	MaxBackupMB int64  // per file
 
@@ -57,7 +57,7 @@ func Load() (*Config, error) {
 		return nil, errors.New("BACKEND=stub serves fake vectors and is not allowed in prod")
 	}
 	model_dir := getenv("MODEL_DIR", "./models")
-	pooling := getenv("EMBED_POOLING", "cls")
+	pooling := getenv("EMBED_POOLING", "mean")
 	if pooling != "cls" && pooling != "mean" {
 		return nil, fmt.Errorf("EMBED_POOLING invalid: %s (need cls or mean)", pooling)
 	}
