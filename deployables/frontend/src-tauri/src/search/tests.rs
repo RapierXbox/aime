@@ -266,11 +266,16 @@ async fn one_bad_mail_does_not_stop_the_others() {
 
     // every try costs credits, so it is given up at some point
     let calls = || it.model.batches.lock().unwrap().len();
+    let before = calls();
+    it.index().await;
+    assert_eq!(calls(), before, "not again right away");
     for _ in 1..MAX_TRIES {
+        it.sql("UPDATE message_embeddings SET retry_at = 0").await;
         let before = calls();
         it.index().await;
         assert_eq!(calls(), before + 2, "the mail and another text");
     }
+    it.sql("UPDATE message_embeddings SET retry_at = 0").await;
     let before = calls();
     it.index().await;
     assert_eq!(calls(), before);

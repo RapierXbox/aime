@@ -11,6 +11,8 @@ type Result<T> = std::result::Result<T, sqlx::Error>;
 const ENABLED: &str = "mail_search";
 /// For a mail that the server fails on while others work. More than one, since it may only have been slow.
 pub const MAX_TRIES: i64 = 3;
+/// Seconds until the second and the third try
+const RETRY_AFTER: (i64, i64) = (60 * 60, 24 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MailId {
@@ -67,7 +69,8 @@ impl Store {
     }
 
     /// Mails without a vector, newest first. Skeletons are not loaded yet, and nobody searches in
-    /// spam, trash or half written drafts. Mails that failed too often are left out.
+    /// spam, trash or half written drafts. Mails that failed are left out until it is time for the next
+    /// try, and for good after too many.
     pub async fn pending(&self) -> Result<Vec<MailId>> {
         sqlx::query_as!(
             MailId,
@@ -77,7 +80,7 @@ impl Store {
                 AND NOT EXISTS (
                     SELECT 1 FROM message_embeddings e
                     WHERE e.account_id = m.account_id AND e.provider_msg_id = m.provider_msg_id
-                        AND (e.tries = 0 OR e.tries >= ?))
+                        AND (e.tries = 0 OR e.tries >= ? OR e.retry_at > unixepoch()))
                 AND NOT EXISTS (
                     SELECT 1 FROM message_has_label l
                     WHERE l.account_id = m.account_id AND l.provider_msg_id = m.provider_msg_id
@@ -184,13 +187,17 @@ impl Store {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         drop_other_model(&mut tx, model, dim).await?;
         sqlx::query!(
-            "INSERT INTO message_embeddings (account_id, provider_msg_id, model, dim, vector, tries)
-             SELECT account_id, provider_msg_id, ?, 0, x'', 1 FROM messages
+            "INSERT INTO message_embeddings
+                (account_id, provider_msg_id, model, dim, vector, tries, retry_at)
+             SELECT account_id, provider_msg_id, ?, 0, x'', 1, unixepoch() + ? FROM messages
              WHERE account_id = ? AND provider_msg_id = ?
-             ON CONFLICT (account_id, provider_msg_id) DO UPDATE SET tries = tries + 1",
+             ON CONFLICT (account_id, provider_msg_id)
+             DO UPDATE SET tries = tries + 1, retry_at = unixepoch() + ?",
             model,
+            RETRY_AFTER.0,
             mail.account_id,
-            mail.provider_msg_id
+            mail.provider_msg_id,
+            RETRY_AFTER.1
         )
         .execute(&mut *tx)
         .await?;
