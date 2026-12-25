@@ -104,6 +104,57 @@ it("does not log out a second time when only the removal failed", async () => {
   expect(commands.backupRemoveLocal).toHaveBeenCalledTimes(2);
 });
 
+it("removes and says what failed when the login is gone anyway", async () => {
+  vi.mocked(commands.aimeLogOutEverywhere).mockResolvedValue({
+    status: "error",
+    error: { kind: "Keyring" },
+  });
+  await requestLogOut("everywhere");
+  fireEvent.click(await screen.findByRole("checkbox"));
+  await click("Log out and remove");
+  await screen.findByText(/You are logged out/);
+  expect(commands.backupRemoveLocal).toHaveBeenCalled();
+});
+
+it("stays logged in and removes nothing when the logout fails", async () => {
+  vi.mocked(commands.aimeAuth).mockResolvedValue(
+    ok({ status: "LoggedIn", email: "me@example.com" }),
+  );
+  vi.mocked(commands.aimeLogOutEverywhere).mockResolvedValue({
+    status: "error",
+    error: { kind: "Unreachable" },
+  });
+  await requestLogOut("everywhere");
+  fireEvent.click(await screen.findByRole("checkbox"));
+  await click("Log out and remove");
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+  expect(commands.backupRemoveLocal).not.toHaveBeenCalled();
+});
+
+it("says what is still here when removing fails", async () => {
+  vi.mocked(commands.backupRemoveLocal).mockResolvedValue({
+    status: "error",
+    error: { kind: "Disk" },
+  });
+  await requestLogOut("device");
+  fireEvent.click(await screen.findByRole("checkbox"));
+  await click("Log out and remove");
+  await screen.findByText(/still keeps the key for your backups/);
+});
+
+it("cannot be closed while it runs", async () => {
+  vi.mocked(commands.aimeLogOut).mockReturnValue(new Promise(() => {}));
+  await requestLogOut("device");
+  await click("Log out");
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Log out" }).hasAttribute("disabled"),
+    ).toBe(true),
+  );
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).not.toBeNull();
+});
+
 it("changes nothing when cancelled", async () => {
   await requestLogOut("everywhere");
   await click("Cancel");

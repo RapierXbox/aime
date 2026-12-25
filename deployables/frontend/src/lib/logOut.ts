@@ -10,7 +10,6 @@ export type LogOutQuestion = {
   scope: LogOutScope;
   hasKey: boolean;
   copies: number;
-  busy: boolean;
 };
 
 export const useLogOutStore = create<{ question: LogOutQuestion | null }>()(
@@ -31,14 +30,13 @@ export async function requestLogOut(scope: LogOutScope) {
     // a keyring that cannot be read must not keep anybody logged in
     return logOut(scope);
   }
-  const { enabled, copies, activity } = status;
+  const { enabled, copies } = status;
   if (!enabled && copies.length === 0) return logOut(scope);
   useLogOutStore.setState({
     question: {
       scope,
       hasKey: enabled,
       copies: copies.length,
-      busy: activity.kind === "Running",
     },
   });
 }
