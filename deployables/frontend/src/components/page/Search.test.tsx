@@ -193,3 +193,24 @@ it("shows a failed search and tries again", async () => {
   await click("Retry");
   expect(await screen.findByText(/Nothing found/)).toBeTruthy();
 });
+
+it("says that the index is built again instead of finding nothing", async () => {
+  vi.mocked(commands.searchMail)
+    .mockImplementationOnce(async () => {
+      // what the indexer does right after
+      indexChanges({ ...ready, indexed: 0, state: { kind: "Running" } });
+      return { status: "error", error: { kind: "IndexRebuilding" } };
+    })
+    .mockResolvedValueOnce(ok([hit("b", "Roof invoice")]));
+  show(<Search />);
+  await search("bills");
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /indexed again/,
+  );
+  expect(screen.getByText(/0 of .* indexing the rest/)).toBeTruthy();
+  expect(screen.queryByText(/Nothing found/)).toBeNull();
+
+  indexChanges(ready);
+  await click("Retry");
+  expect(await screen.findByText("Roof invoice")).toBeTruthy();
+});

@@ -285,7 +285,8 @@ async fn one_bad_mail_does_not_stop_the_others() {
 
     // another model may be able to handle it
     *it.model.name.lock().unwrap() = "new".into();
-    it.find("invoice").await;
+    let result = it.search.search("invoice").await;
+    assert_eq!(result.unwrap_err(), AimeError::IndexRebuilding);
     let before = calls();
     it.index().await;
     assert!(calls() > before + 2);
@@ -381,7 +382,8 @@ async fn a_new_model_replaces_all_vectors() {
     it.index().await;
 
     *it.model.name.lock().unwrap() = "new".into();
-    assert!(it.find("invoice").await.is_empty());
+    let result = it.search.search("invoice").await;
+    assert_eq!(result.unwrap_err(), AimeError::IndexRebuilding);
     while it.changes.try_recv().is_ok() {}
     it.start();
     it.until(|it| it.indexed == 0).await;
@@ -511,7 +513,8 @@ async fn finds_german_and_english_mail_with_a_real_backend() {
         Box::new(Real(client.clone())),
         Box::new(|_| {}),
     ));
-    assert!(it.find("Dach").await.is_empty());
+    let result = it.search.search("Dach").await;
+    assert_eq!(result.unwrap_err(), AimeError::IndexRebuilding);
     it.index().await;
     assert_eq!(it.search.status().indexed, MAILS.len() as u32);
 
