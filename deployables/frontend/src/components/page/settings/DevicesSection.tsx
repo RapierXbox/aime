@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { aimeQueries } from "@/lib/aime";
-import { useAuthStore } from "@/lib/AuthStore";
 import { unwrap } from "@/lib/drafts";
+import { requestLogOut } from "@/lib/logOut";
 import { useAimeAction } from "@/lib/useAimeAction";
 import AimeGate from "./AimeGate";
 import QueryError from "./QueryError";
@@ -179,9 +179,7 @@ const AddDevice: React.FC = () => {
 
 const Devices: React.FC = () => {
   const devices = useQuery(aimeQueries.devices);
-  const logOutEverywhere = useAimeAction(
-    useAuthStore((state) => state.logOutEverywhere),
-  );
+  const logOutEverywhere = useAimeAction(() => requestLogOut("everywhere"));
 
   return (
     <>

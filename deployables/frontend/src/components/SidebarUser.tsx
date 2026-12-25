@@ -11,13 +11,13 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 import { useAuthStore } from "@/lib/AuthStore";
+import { requestLogOut } from "@/lib/logOut";
 import { LogOutIcon, Settings } from "lucide-react";
 import { useNavigationStore } from "@/lib/NavigationStore";
 
 export function SidebarUser() {
   const status = useAuthStore((state) => state.status);
   const email = useAuthStore((state) => state.email);
-  const logOut = useAuthStore((state) => state.logOut);
 
   const loggedIn = status === "loggedIn";
   const initials = loggedIn ? (email ?? "ai").substring(0, 2) : "!";
@@ -93,7 +93,7 @@ export function SidebarUser() {
                 <DropdownMenuItem
                   onClick={() => {
                     // the store keeps the reason as a notice
-                    logOut().catch(() => {});
+                    requestLogOut("device").catch(() => {});
                   }}
                 >
                   <LogOutIcon />

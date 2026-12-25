@@ -4,7 +4,12 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import React from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { displayName, formatDateHeader } from "@/lib/mailFormat";
+import {
+  decodeSnippet,
+  displayName,
+  formatDateHeader,
+  sentDate,
+} from "@/lib/mailFormat";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
 import { Progress as ProgressBar } from "radix-ui";
@@ -160,7 +165,7 @@ const EmailPreview: React.FC<{
   active: boolean;
   onSelect: () => void;
 }> = ({ message, active, onSelect }) => {
-  const parsed = message.date_header && new Date(message.date_header);
+  const parsed = sentDate(message.date_header, message.internal_date);
 
   // ponytail: fixed 72px row, h-18 (py-1 8 + text-sm 20 + text-xs 16 + 2x text-xxs 28).
   // Keep in sync with the type scale; lets a virtualizer use a plain estimateSize.
@@ -190,7 +195,7 @@ const EmailPreview: React.FC<{
 
       <p className="text-xs line-clamp-1 select-none">{message.subject}</p>
       <p className="text-xxs line-clamp-2 text-muted-foreground select-none">
-        {message.snippet}
+        {decodeSnippet(message.snippet ?? "")}
       </p>
     </div>
   );

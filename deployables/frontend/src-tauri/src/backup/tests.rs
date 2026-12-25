@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering::SeqCst},
-        Arc, Mutex,
+        Arc, Mutex, Once,
     },
     time::Duration,
 };
@@ -32,12 +32,16 @@ pub struct TestDir(pub PathBuf);
 impl TestDir {
     pub fn new() -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
+        static SWEEP: Once = Once::new();
+        SWEEP.call_once(remove_leftovers);
         let name = format!(
             "aime-backup-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, SeqCst)
         );
         let dir = std::env::temp_dir().join(name);
+        // a process id comes back, and its folder can still be there
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -46,6 +50,35 @@ impl TestDir {
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Windows keeps a database that is open, and a test cannot wait for every connection to be closed
+/// before its folder is dropped. So a later run deletes what is left. Not at once, another run can
+/// be going on.
+fn remove_leftovers() {
+    let old = |it: &fs::DirEntry| {
+        let changed = it.metadata().and_then(|meta| meta.modified());
+        changed.is_ok_and(|at| {
+            at.elapsed()
+                .is_ok_and(|age| age > Duration::from_secs(3600))
+        })
+    };
+    for entry in fs::read_dir(std::env::temp_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        // only names as made above, a process id and a count
+        let ours = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("aime-backup-"))
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(id, count)| id.parse::<u32>().is_ok() && count.parse::<u32>().is_ok());
+        if ours && old(&entry) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -537,6 +570,20 @@ async fn a_full_account_goes_on_once_the_user_deletes_a_backup() {
     laptop.backups.delete(old).await.unwrap();
     laptop.backups.create().await.unwrap();
     assert_ne!(laptop.newest().await, old);
+}
+
+#[tokio::test]
+async fn leaving_a_computer_removes_the_key_and_every_copy() {
+    let (_server, laptop, _) = one_backup().await;
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    assert!(!laptop.copies().is_empty());
+
+    laptop.backups.remove_local().unwrap();
+    assert!(laptop.copies().is_empty());
+    assert!(!laptop.backups.status().unwrap().enabled);
+    assert!(laptop.keyring.load().unwrap().is_none());
+    // the mail in use is not a copy
+    assert_eq!(laptop.mails().await, ["hello"]);
 }
 
 #[tokio::test]

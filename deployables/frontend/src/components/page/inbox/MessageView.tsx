@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import DOMPurify from "dompurify";
 import { DevOnly } from "@/components/dev/DevOnly";
 import { supportsDarkMode } from "@/lib/emailColorScheme";
+import { sentDate } from "@/lib/mailFormat";
 import { Forward, Reply, ReplyAll, X } from "lucide-react";
 
 // email links must never navigate anywhere, so strip hrefs at sanitize time.
@@ -62,6 +63,7 @@ const hasRemoteImages = (html: string) =>
 
 export const MessageViewHeader: React.FC<{ message: Message, accountId: string }> =
   ({ message }) => {
+    const date = sentDate(message.date_header, message.internal_date);
     return (
       <div className="p-4 space-y-1 border-b border-border">
         <p className="text-sm font-semibold">{message.subject}</p>
@@ -78,9 +80,9 @@ export const MessageViewHeader: React.FC<{ message: Message, accountId: string }
             Cc: {message.cc_addrs}
           </p>
         )}
-        {message.date_header && (
+        {date && (
           <p className="text-xs text-muted-foreground">
-            {new Date(message.date_header).toLocaleString("de-DE")}
+            {date.toLocaleString("de-DE")}
           </p>
         )}
         <DevOnly><DevEmailHeader message={message} /></DevOnly>
