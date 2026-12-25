@@ -5,7 +5,11 @@ import SearchIndexStatus from "@/components/SearchIndexStatus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/lib/AuthStore";
-import { displayName, formatDateHeader } from "@/lib/mailFormat";
+import {
+  decodeSnippet,
+  displayName,
+  formatDateHeader,
+} from "@/lib/mailFormat";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { qk } from "@/lib/queryKeys";
 import { searchQuery, useSearchIndex } from "@/lib/search";
@@ -36,7 +40,7 @@ const Result: React.FC<{
       </span>
       <span className="block truncate text-xs">{message.subject}</span>
       <span className="line-clamp-2 text-xxs text-muted-foreground">
-        {message.snippet}
+        {decodeSnippet(message.snippet ?? "")}
       </span>
     </button>
   </li>
