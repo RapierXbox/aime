@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { decodeSnippet, sentDate } from "./mailFormat";
+import { decodeSnippet, displayName, sentDate } from "./mailFormat";
+
+it("does not show a name that poses as an address", () => {
+  expect(displayName('"boss@bank.com" <evil@x.de>')).toBe("evil@x.de");
+  expect(displayName('"boss@bank.com <x>" <evil@x.de>')).toBe("evil@x.de");
+  expect(displayName('"Jane \\"J\\" Doe" <j@x.de>')).toBe('Jane "J" Doe');
+  expect(displayName("a@x.de")).toBe("a@x.de");
+});
 
 it("shows a snippet as text", () => {
   expect(decodeSnippet("Tom &amp; Jerry&#39;s &lt;b&gt;")).toBe(

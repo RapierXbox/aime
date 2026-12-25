@@ -17,6 +17,12 @@ export const sentDate = (header: string | null, received?: string | null) => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
-// "Name" <a@b> | Name <a@b> | a@b
-export const displayName = (addr: string) =>
-  addr.match(/^\s*"?(.*?)"?\s*<.*>\s*$/)?.[1] || addr;
+// "Name" <a@b> | Name <a@b> | a@b. a name that looks like an address is not
+// trusted, the real address is shown instead
+export const displayName = (addr: string) => {
+  const name = addr
+    .match(/^\s*"?(.*?)"?\s*<.*>\s*$/)?.[1]
+    ?.replace(/\\(.)/g, "$1");
+  if (!name?.includes("@")) return name || addr;
+  return addr.match(/<([^<>]*)>\s*$/)?.[1] ?? addr;
+};
