@@ -67,7 +67,7 @@ nothing of this leaves the server yet: the dumps and the volume `aime_backup-dat
 the auth conists of two main parts, both of which are pq. passkeys are an extra way to log in and are not, see below.
 #### master backup key
 this is a on device generated 128bit key used for encrypting your backups. this is never send in any way to the server.
-you can transfer it to other devices via 12 words or a qr code with these words. it is stored in the keyring of your system. icloud keychain and biometrics are not built yet.
+you can transfer it to other devices via a qr code, 12 words or via your icloud keychain. if possible its encryptet in storage via biometrics.
 #### devices sessions and enrollment
 do enroll a new device you can create a enrollment token. its single use and has a short ttl. it can be generated via account password, a passkey or another device that is logged in. a mail link is not built yet, there is no mail server. then you generate a public and private keypair on your device. you then enroll your device using the public key and a enrollment token. 
 when you then want to pull a backup or use a encoding endpoint you can use your public key with your device id to generate a session token by generating a challange and solving it with your sk. login methods cannot be disabled yet.
