@@ -3,7 +3,9 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands } from "@/bindings";
 import { useNavigationStore } from "@/lib/NavigationStore";
+import { qk } from "@/lib/queryKeys";
 import { useSyncStore } from "@/lib/SyncStore";
+import AddGoogleAccount from "./AddGoogleAccount";
 import EmptyPanel from "./EmptyPanel";
 
 vi.mock("@/bindings", () => ({
@@ -55,6 +57,30 @@ it("syncs and opens the inbox of a newly added account", async () => {
     accountId: "1",
     inboxId: "INBOX",
   });
+});
+
+it("syncs only the account that was signed in again, not one still signed out", async () => {
+  const account = (id: string, signed_out: boolean) => ({
+    id,
+    name: `${id}@example.com`,
+    signed_out,
+  });
+  const client = new QueryClient();
+  client.setQueryData(qk.accounts, [account("1", true), account("2", true)]);
+  vi.mocked(commands.registerGmailAccount).mockResolvedValue(ok(null));
+  vi.mocked(commands.emailListAccounts).mockResolvedValue(
+    ok([account("1", true), account("2", false)]),
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <AddGoogleAccount />
+    </QueryClientProvider>,
+  );
+  await signIn();
+  await vi.waitFor(() =>
+    expect(useNavigationStore.getState().inbox?.accountId).toBe("2"),
+  );
+  expect(sync).toHaveBeenCalledExactlyOnceWith("2");
 });
 
 it("says why adding an account failed", async () => {
