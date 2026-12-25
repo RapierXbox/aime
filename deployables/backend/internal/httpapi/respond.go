@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 )
 
@@ -21,6 +22,24 @@ func (s *Server) writeError(w http.ResponseWriter, status int, err string) {
 	s.writeJSON(w, status, map[string]string{"error": err})
 }
 
+// decodeFailure describes a json error without its text: that quotes field names and values from the
+// body, and content must never reach the log
+func decodeFailure(err error) string {
+	var tooBig *http.MaxBytesError
+	var syntax *json.SyntaxError
+	var wrongType *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &tooBig):
+		return "too large"
+	case errors.As(err, &syntax), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return "syntax"
+	case errors.As(err, &wrongType):
+		return "wrong type"
+	default:
+		return "unknown field, trailing data or read error"
+	}
+}
+
 func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return s.decodeJSONLimit(w, r, v, maxJSONBody)
 }
@@ -34,7 +53,7 @@ func (s *Server) decodeJSONLimit(w http.ResponseWriter, r *http.Request, v any, 
 		err = errors.New("trailing data after json value")
 	}
 	if err != nil {
-		s.Log.Warn("failed to decode json request", "error", err)
+		s.Log.Warn("failed to decode json request", "reason", decodeFailure(err))
 		s.writeError(w, http.StatusBadRequest, "invalid json")
 		return err
 	}

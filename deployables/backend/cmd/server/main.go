@@ -106,12 +106,14 @@ func main() {
 
 	api := httpapi.New(config, store, logger, m, encoder, ledger, blobDir)
 
+	// both end a request that is still being worked on, so they must not undercut the model
+	ioTimeout := max(60*time.Second, config.InferTimeout+30*time.Second)
 	srv := &http.Server{
 		Addr:              config.HTTPAddr,
 		Handler:           api.AccessLog(api.Recover(api.Routes())),
 		ReadHeaderTimeout: 10 * time.Second, // slowloris
-		WriteTimeout:      60 * time.Second,
-		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      ioTimeout,
+		ReadTimeout:       ioTimeout,
 		IdleTimeout:       120 * time.Second,
 	}
 
@@ -191,31 +193,46 @@ func runStorageBilling(ctx context.Context, ledger *billing.Ledger, m *metrics.M
 
 // files without a row: crashed uploads, failed deletes. anything younger than one
 // upload timeout may still be in flight and is skipped
-func runBackupSweep(ctx context.Context, st *store.Store, dir *blobs.Dir, minAge time.Duration, m *metrics.Metrics, logger *slog.Logger) {
+func runBackupSweep(ctx context.Context, st *store.Store, dir *blobs.Dir, uploadTimeout time.Duration, m *metrics.Metrics, logger *slog.Logger) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
-		sweepCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		known, err := st.AllStoragePaths(sweepCtx)
-		cancel()
-		if err != nil {
-			if ctx.Err() == nil {
-				logger.Error("backup sweep: listing paths failed", "error", err)
-			}
-		} else {
-			res, err := dir.Sweep(func(rel string) bool { _, ok := known[rel]; return ok }, minAge)
-			if err != nil {
-				logger.Error("backup sweep failed", "error", err)
-			}
-			if res.Files > 0 {
-				m.AddSwept(res.Files, res.Bytes)
-				logger.Info("backup sweep removed orphans", "files", res.Files, "bytes", res.Bytes)
-			}
-		}
+		sweepBackups(ctx, st, dir, max(uploadTimeout, 15*time.Minute), m, logger)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func sweepBackups(ctx context.Context, st *store.Store, dir *blobs.Dir, minAge time.Duration, m *metrics.Metrics, logger *slog.Logger) {
+	cutoff := time.Now().Add(-minAge) // before the listing, see blobs.Sweep
+	listCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	known, err := st.AllStoragePaths(listCtx)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.Error("backup sweep: listing paths failed", "error", err)
+		}
+		return
+	}
+
+	keep := func(rel string) bool { _, ok := known[rel]; return ok }
+	orphans := 0
+	if len(known) == 0 {
+		// a new or not yet restored database would make every backup an orphan, and there is no second copy
+		keep = func(string) bool { orphans++; return true }
+	}
+	res, err := dir.Sweep(keep, cutoff)
+	if err != nil {
+		logger.Error("backup sweep failed", "error", err)
+	}
+	if orphans > 0 {
+		logger.Error("backup sweep skipped: there are backup files but the database knows none, is it the right one?", "files", orphans)
+	}
+	if res.Files > 0 {
+		m.AddSwept(res.Files, res.Bytes)
+		logger.Info("backup sweep removed orphans", "files", res.Files, "bytes", res.Bytes)
 	}
 }

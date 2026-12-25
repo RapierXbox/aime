@@ -7,6 +7,7 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
@@ -19,6 +20,7 @@ const (
 	enrollmentTTL  = 10 * time.Minute
 	sessionTTL     = 20 * 24 * time.Hour
 	minPasswordLen = 12
+	maxEmailLen    = 254 // rfc 5321; the unique index fails on very long ones
 )
 
 var dummyHash, dummySalt = auth.HashPassword("timing-defense-placeholder")
@@ -38,13 +40,16 @@ func (s *Server) withArgon(w http.ResponseWriter, r *http.Request, fn func()) bo
 		s.writeError(w, http.StatusServiceUnavailable, "busy, retry shortly")
 		return false
 	case <-r.Context().Done():
+		w.WriteHeader(statusClientGone)
 		return false
 	}
 }
 
-func validDeviceName(name string) bool {
-	n := utf8.RuneCountInString(strings.TrimSpace(name))
-	return n >= 2 && n <= 64
+// cleanDeviceName trims the name. control characters are refused, postgres cannot store \0 at all
+func cleanDeviceName(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	n := utf8.RuneCountInString(name)
+	return name, n >= 2 && n <= 64 && !strings.ContainsFunc(name, unicode.IsControl)
 }
 
 // --
@@ -53,6 +58,9 @@ func NormalizeEmail(email string) (string, error) {
 	emailAddr, err := mail.ParseAddress(email)
 	if err != nil {
 		return "", err
+	}
+	if len(emailAddr.Address) > maxEmailLen {
+		return "", errors.New("email too long")
 	}
 	return strings.ToLower(emailAddr.Address), nil
 }
@@ -143,20 +151,23 @@ func (s *Server) handleLoginPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !valid || errors.Is(err, store.ErrNotFound) {
-		s.Metrics.IncAuth("login_fail")
-		s.writeError(w, http.StatusUnauthorized, "invalid password")
+		s.writeInvalidPassword(w)
 		return
 	}
-	s.Metrics.IncAuth("login_ok")
 
-	token, hash := auth.NewToken()
-	err = s.Store.CreateEnrollmentToken(r.Context(), acct.ID, hash, "password", enrollmentTTL)
+	token, tokenHash := auth.NewToken()
+	err = s.Store.CreateEnrollmentToken(r.Context(), acct.ID, hash, tokenHash, "password", enrollmentTTL)
+	if errors.Is(err, store.ErrNotFound) {
+		s.writeInvalidPassword(w) // changed or deleted while we were hashing
+		return
+	}
 	if err != nil {
 		s.Log.Error("failed to create enrollment token", "error", err)
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
 
+	s.Metrics.IncAuth("login_ok")
 	s.writeJSON(w, http.StatusOK, loginPasswordRes{EnrollmentToken: token, ExpiresAt: time.Now().Add(enrollmentTTL)})
 }
 
@@ -178,7 +189,8 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validDeviceName(req.Name) {
+	name, ok := cleanDeviceName(req.Name)
+	if !ok {
 		s.writeError(w, http.StatusBadRequest, "name must be 2..64 characters")
 		return
 	}
@@ -188,20 +200,13 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accountID, err := s.Store.ConsumeEnrollmentToken(r.Context(), auth.HashToken(req.EnrollmentToken))
+	deviceID, err := s.Store.EnrollDevice(r.Context(), auth.HashToken(req.EnrollmentToken), name, "ml-dsa-65", req.PublicKey)
 	if errors.Is(err, store.ErrEnrollmentInvalid) {
 		s.writeError(w, http.StatusUnauthorized, "invalid enrollment token")
 		return
 	}
 	if err != nil {
-		s.Log.Error("failed to consume enrollment token", "error", err)
-		s.writeError(w, http.StatusInternalServerError, "internal")
-		return
-	}
-
-	deviceID, err := s.Store.CreateDevice(r.Context(), accountID, req.Name, "ml-dsa-65", req.PublicKey)
-	if err != nil {
-		s.Log.Error("failed to create device", "error", err)
+		s.Log.Error("failed to enroll device", "error", err)
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
@@ -331,12 +336,18 @@ func (s *Server) handleMintEnrollment(w http.ResponseWriter, r *http.Request) {
 	if err := s.decodeJSON(w, r, &req); err != nil {
 		return
 	}
-	if !s.verifyAccountPassword(w, r, accountID, req.Password) {
+	acct, ok := s.verifyAccountPassword(w, r, accountID, req.Password)
+	if !ok {
 		return
 	}
 
 	token, hash := auth.NewToken()
-	if err := s.Store.CreateEnrollmentToken(r.Context(), accountID, hash, "qr", enrollmentTTL); err != nil {
+	err := s.Store.CreateEnrollmentToken(r.Context(), accountID, acct.PasswordHash, hash, "qr", enrollmentTTL)
+	if errors.Is(err, store.ErrNotFound) {
+		s.writeInvalidPassword(w)
+		return
+	}
+	if err != nil {
 		s.Log.Error("failed to create enrollment token", "error", err)
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
