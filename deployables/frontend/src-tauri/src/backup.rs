@@ -323,7 +323,10 @@ impl Backups {
 
     /// An entry of the store
     fn read(&self, account: Option<i64>) -> Result<Option<BackupKey>> {
-        let mut keys = self.keys.lock().unwrap();
+        self.read_into(&mut self.keys.lock().unwrap(), account)
+    }
+
+    fn read_into(&self, keys: &mut Keys, account: Option<i64>) -> Result<Option<BackupKey>> {
         if let Some(key) = keys.read.get(&account) {
             return Ok(key.clone());
         }
@@ -352,19 +355,26 @@ impl Backups {
         if !list.backups.iter().any(|it| it.meta["key_id"] == old.id()) {
             return Ok(None);
         }
-        self.save_key(account, old.clone())?;
-        Ok(Some(old))
+        match self.save_key(account, old.clone()) {
+            Ok(()) => Ok(Some(old)),
+            // the user turned on another key in the meantime
+            Err(AimeError::BackupKeyExists) => self.read(Some(account)),
+            Err(e) => Err(e),
+        }
     }
 
     /// Stores the key for the account. The entry of an older version with the same key goes then.
     fn save_key(&self, account: i64, key: BackupKey) -> Result<()> {
-        if let Some(current) = self.read(Some(account))? {
+        // one lock for the check and the write, so that no other key gets in between
+        let mut keys = self.keys.lock().unwrap();
+        if let Some(current) = self.read_into(&mut keys, Some(account))? {
             if current != key {
                 return Err(AimeError::BackupKeyExists);
             }
         }
-        let old = self.read(None)?;
-        let mut keys = self.keys.lock().unwrap();
+        let old = self.read_into(&mut keys, None)?;
+        // what the store has from here on is not known until it was read back
+        keys.read.remove(&Some(account));
         self.store
             .save(Some(account), &key.words())
             .map_err(|_| AimeError::Keyring)?;
@@ -436,6 +446,16 @@ impl Backups {
     pub async fn forget_key(&self) -> Result<()> {
         let account = self.account().await?;
         let mut keys = self.keys.lock().unwrap();
+        // the same key can still be in the old entry, the account would get it back from there
+        if let (Ok(Some(key)), Ok(Some(old))) = (
+            self.read_into(&mut keys, Some(account)),
+            self.read_into(&mut keys, None),
+        ) {
+            if key == old {
+                self.store.delete(None).map_err(|_| AimeError::Keyring)?;
+                keys.read.insert(None, None);
+            }
+        }
         self.store
             .delete(Some(account))
             .map_err(|_| AimeError::Keyring)?;

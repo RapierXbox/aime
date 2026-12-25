@@ -177,17 +177,46 @@ impl BackupServer for Server {
 
 /// The entries by account, `None` is the one of older versions of the app
 #[derive(Clone, Default)]
-struct Keyring(Arc<Mutex<HashMap<Option<i64>, String>>>);
+struct Keyring(
+    Arc<Mutex<HashMap<Option<i64>, String>>>,
+    Arc<Mutex<Option<Broken>>>,
+);
+
+/// The one thing that does not work in the keyring
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Broken {
+    Load(Option<i64>),
+    Save(Option<i64>),
+    Delete(Option<i64>),
+    /// the next save works, but the entry cannot be read afterwards
+    ReadBack(Option<i64>),
+}
+
+impl Keyring {
+    fn check(&self, what: Broken) -> Result<(), AppError> {
+        match *self.1.lock().unwrap() == Some(what) {
+            true => Err(AppError::KeyringLoadError),
+            false => Ok(()),
+        }
+    }
+}
 
 impl KeyStore for Keyring {
     fn load(&self, account: Option<i64>) -> Result<Option<String>, AppError> {
+        self.check(Broken::Load(account))?;
         Ok(self.0.lock().unwrap().get(&account).cloned())
     }
     fn save(&self, account: Option<i64>, words: &str) -> Result<(), AppError> {
+        self.check(Broken::Save(account))?;
         self.0.lock().unwrap().insert(account, words.to_owned());
+        let mut broken = self.1.lock().unwrap();
+        if *broken == Some(Broken::ReadBack(account)) {
+            *broken = Some(Broken::Load(account));
+        }
         Ok(())
     }
     fn delete(&self, account: Option<i64>) -> Result<(), AppError> {
+        self.check(Broken::Delete(account))?;
         self.0.lock().unwrap().remove(&account);
         Ok(())
     }
@@ -587,6 +616,76 @@ async fn an_old_key_that_does_not_open_the_backups_can_only_be_deleted() {
     assert_eq!(laptop.keyring.0.lock().unwrap().get(&None), Some(&words));
     laptop.backups.forget_old_key().unwrap();
     assert!(laptop.keyring.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_key_is_kept_however_the_keyring_fails_while_it_moves() {
+    for broken in [
+        Broken::Load(None),
+        Broken::Load(Some(0)),
+        Broken::Save(Some(0)),
+        Broken::ReadBack(Some(0)),
+        Broken::Delete(None),
+    ] {
+        let (_server, laptop, words) = one_backup().await;
+        *laptop.keyring.0.lock().unwrap() = HashMap::from([(None, words.clone())]);
+        let laptop = laptop.restart().await;
+        *laptop.keyring.1.lock().unwrap() = Some(broken);
+
+        // whatever is tried, the key stays somewhere and no other one takes its place
+        let _ = laptop.backups.status().await;
+        laptop.backups.new_key().unwrap();
+        assert!(laptop.backups.keep_new_key().await.is_err(), "{broken:?}");
+        let entries = laptop.keyring.0.lock().unwrap().clone();
+        assert!(!entries.is_empty(), "{broken:?}");
+        assert!(entries.values().all(|it| *it == words), "{broken:?}");
+
+        *laptop.keyring.1.lock().unwrap() = None;
+        let laptop = laptop.restart().await;
+        assert!(laptop.backups.status().await.unwrap().enabled);
+        laptop.backups.create().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_read_is_not_overwritten() {
+    let (server, laptop, words) = one_backup().await;
+    let other = super::key::BackupKey::generate().words().to_string();
+    // the account has a key of its own, and an old one that opens its backups is here too
+    let entries = HashMap::from([(Some(0), other), (None, words.clone())]);
+    *laptop.keyring.0.lock().unwrap() = entries.clone();
+    let laptop = laptop.restart().await;
+    *laptop.keyring.1.lock().unwrap() = Some(Broken::Load(Some(0)));
+
+    assert_eq!(
+        laptop.backups.status().await.err(),
+        Some(AimeError::Keyring)
+    );
+    assert_eq!(
+        laptop.backups.enter_key(&words).await,
+        Err(AimeError::Keyring)
+    );
+    laptop.backups.new_key().unwrap();
+    assert_eq!(laptop.backups.keep_new_key().await, Err(AimeError::Keyring));
+    assert_eq!(*laptop.keyring.0.lock().unwrap(), entries);
+    drop(server);
+}
+
+#[tokio::test]
+async fn turning_off_also_forgets_a_key_that_could_not_be_moved() {
+    let (_server, laptop, words) = one_backup().await;
+    *laptop.keyring.0.lock().unwrap() = HashMap::from([(None, words)]);
+    let laptop = laptop.restart().await;
+    *laptop.keyring.1.lock().unwrap() = Some(Broken::Delete(None));
+    assert!(laptop.backups.status().await.unwrap().enabled);
+    assert_eq!(laptop.keyring.0.lock().unwrap().len(), 2);
+    assert_eq!(laptop.backups.forget_key().await, Err(AimeError::Keyring));
+
+    *laptop.keyring.1.lock().unwrap() = None;
+    laptop.backups.forget_key().await.unwrap();
+    assert!(laptop.keyring.0.lock().unwrap().is_empty());
+    let status = laptop.backups.status().await.unwrap();
+    assert!(!status.enabled && !status.unclaimed);
 }
 
 #[tokio::test]
