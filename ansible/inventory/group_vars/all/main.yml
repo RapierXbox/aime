@@ -18,6 +18,8 @@ aime_defaults:
     user: aime
     db: aime
     password: "{{ vault_postgres_password }}"
+    dump_dir: /var/backups/aime # a dump every night, how to restore one is in the readme
+    dump_keep_days: 14
   billing:
     enforce: true # false: no credits are no reason to refuse anybody, usage is booked all the same
     start_credits: 250 # for a new account, how it was calculated is in the readme

@@ -65,6 +65,14 @@
     group: root
     mode: "0644"
 
+- name: Create the dir for the database dumps
+  ansible.builtin.file:
+    path: "{{ aime.postgres.dump_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
 - name: Create model dirs
   ansible.builtin.file:
     path: "{{ aime.app_dir }}/models/{{ item }}"
@@ -109,6 +117,7 @@
     - deploy/prometheus/prometheus.yml
     - deploy/prometheus/alerts.yml
     - deploy/grafana/provisioning/datasources/datasource.yml
+    - deploy/db-dump/dump.sh
   register: aime_config_files
 
 - name: Render the env file
