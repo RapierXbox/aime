@@ -118,6 +118,7 @@ fn command_builder() -> Builder<tauri::Wry> {
             backup::backup_keep_new_key,
             backup::backup_enter_key,
             backup::backup_forget_key,
+            backup::backup_remove_local,
             backup::backup_list,
             backup::backup_create,
             backup::backup_restore,
@@ -144,8 +145,15 @@ pub fn run() {
 
     let invoke_handler = builder.invoke_handler();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_keyring::init())
+    let mut app = tauri::Builder::default();
+    // first, so that a second start ends before anything touches the database
+    #[cfg(desktop)]
+    {
+        app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main_window(app)
+        }));
+    }
+    app.plugin(tauri_plugin_keyring::init())
         // run the setup fn below
         .setup(move |app| {
             builder.mount_events(app);
@@ -154,6 +162,20 @@ pub fn run() {
         .invoke_handler(invoke_handler)
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// A second start only brings the window of this one to the front
+#[cfg(desktop)]
+fn show_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    // a minimized window does not come to the front by getting the focus
+    for result in [window.unminimize(), window.show(), window.set_focus()] {
+        result
+            .inspect_err(|e| warn!("could not show the window: {e}"))
+            .ok();
+    }
 }
 
 pub type DbPool = sqlx::sqlite::SqlitePool;

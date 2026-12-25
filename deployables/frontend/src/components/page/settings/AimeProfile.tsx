@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { aimeQueries, formatCredits, USAGE_DAYS } from "@/lib/aime";
 import { useAuthStore } from "@/lib/AuthStore";
+import { requestLogOut } from "@/lib/logOut";
 import { useAimeAction } from "@/lib/useAimeAction";
 import QueryError from "./QueryError";
 
@@ -57,7 +58,7 @@ const AimeProfile: React.FC = () => {
   const storedEmail = useAuthStore((state) => state.email);
   const account = useQuery(aimeQueries.account);
   const usage = useQuery(aimeQueries.usage);
-  const logOut = useAimeAction(useAuthStore((state) => state.logOut));
+  const logOut = useAimeAction(() => requestLogOut("device"));
 
   const email = account.data?.email ?? storedEmail ?? "aime account";
 

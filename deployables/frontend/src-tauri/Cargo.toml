@@ -61,6 +61,9 @@ hkdf = "0.12.4"
 sha2 = "0.10.9"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
+
 [dev-dependencies]
 # for #[tokio::test] on the async repo queries
 tokio = { version = "1.52.3", features = ["macros", "rt", "test-util"] }
