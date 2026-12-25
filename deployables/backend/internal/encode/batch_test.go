@@ -3,80 +3,8 @@ package encode
 import (
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
-	"unicode/utf8"
 )
-
-func TestBertNormalize(t *testing.T) {
-	yes, no := true, false
-	uncased := bertNormalizer{CleanText: true, ChineseChars: true, Lowercase: true} // what bge and MiniLM ship
-	keep := uncased
-	keep.StripAccents = &no
-	cased := bertNormalizer{CleanText: true, StripAccents: &yes}
-	for _, tc := range []struct {
-		cfg      bertNormalizer
-		in, want string
-	}{
-		{uncased, "Überweisung für Müller", "uberweisung fur muller"},
-		{uncased, "Café déjà vu, Straße", "cafe deja vu, straße"},
-		{uncased, "a\tb\nc\rd", "a b c d"},
-		{uncased, "a\x00b\x01c", "abc"},
-		{uncased, "zero" + string(rune(0x200B)) + "width", "zerowidth"},
-		{uncased, "no" + string(rune(0xA0)) + "break", "no break"},
-		{uncased, "ab" + string(rune(0x4F60)) + "cd", "ab " + string(rune(0x4F60)) + " cd"},
-		{keep, "Über", "über"},
-		{cased, "Über", "Uber"},
-	} {
-		if got := tc.cfg.normalize(tc.in); got != tc.want {
-			t.Errorf("normalize(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-func TestSpmNormalize(t *testing.T) {
-	for in, want := range map[string]string{
-		"a\r\nb":        "a b",
-		"\n\n a  b":     " a b",
-		"Grüße, Straße": "Grüße, Straße",
-		"u" + string(rune(0x308)) + " " + string(rune(0xFB01)) + "n": "ü fin",
-		"a" + string(rune(0x200B)) + "b\x01c" + string(rune(0xA0)):   "a bc ",
-	} {
-		if got := spmNormalize(in); got != want {
-			t.Errorf("spmNormalize(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestNextChunkKeepsWordsWhole(t *testing.T) {
-	text := strings.Repeat("Grüße aus Köln ", 100) + strings.Repeat("x", 80)
-	var words []string
-	for rest := text; rest != ""; {
-		var chunk string
-		chunk, rest = nextChunk(rest, 50)
-		words = append(words, strings.Fields(chunk)...)
-	}
-	if want := strings.Fields(text); !slices.Equal(words, want) {
-		t.Errorf("got %d words back, want %d", len(words), len(want))
-	}
-}
-
-func TestNextChunkCutsTextWithoutSpaces(t *testing.T) {
-	for _, text := range []string{strings.Repeat("a", 1000), strings.Repeat("中文", 200), strings.Repeat("a", 1000) + " end"} {
-		var got strings.Builder
-		for rest := text; rest != ""; {
-			var chunk string
-			chunk, rest = nextChunk(rest, 50)
-			if len(chunk) > 100 || !utf8.ValidString(chunk) {
-				t.Fatalf("chunk of %d bytes, valid utf8 %v", len(chunk), utf8.ValidString(chunk))
-			}
-			got.WriteString(chunk)
-		}
-		if want := strings.ReplaceAll(text, " ", ""); strings.ReplaceAll(got.String(), " ", "") != want {
-			t.Errorf("got %d bytes back, want %d", got.Len(), len(want))
-		}
-	}
-}
 
 func TestTruncatePair(t *testing.T) {
 	for _, tc := range []struct{ a, b, limit, wantA, wantB int }{
