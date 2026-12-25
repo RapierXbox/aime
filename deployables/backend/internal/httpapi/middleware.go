@@ -61,6 +61,18 @@ func (c *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// only seen in logs and metrics, nobody is left to receive it. same number nginx uses
+const statusClientGone = 499
+
+// the method is free text from the client; as a label every made up one would be a new time series
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+		return method
+	}
+	return "other"
+}
+
 // 404s have no pattern
 func routeLabel(r *http.Request) string {
 	if r.Pattern == "" {
@@ -79,9 +91,9 @@ func (s *Server) AccessLog(next http.Handler) http.Handler {
 		defer func() {
 			s.Metrics.HTTPInflight(-1)
 			duration := time.Since(start)
-			route := routeLabel(r)
-			s.Metrics.ObserveHTTP(r.Method, route, sw.status, duration, body.n, sw.bytes)
-			s.Log.Info("request completed", "method", r.Method, "path", route, "status", sw.status, "duration_ms", duration.Milliseconds(), "bytes_in", body.n, "bytes_out", sw.bytes)
+			method, route := methodLabel(r.Method), routeLabel(r)
+			s.Metrics.ObserveHTTP(method, route, sw.status, duration, body.n, sw.bytes)
+			s.Log.Info("request completed", "method", method, "path", route, "status", sw.status, "duration_ms", duration.Milliseconds(), "bytes_in", body.n, "bytes_out", sw.bytes)
 		}()
 		next.ServeHTTP(sw, r)
 	})

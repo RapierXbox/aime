@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -22,15 +21,15 @@ type Account struct {
 
 func (s *Store) CreateAccount(ctx context.Context, email string, hash, salt []byte) (int64, error) {
 	var id int64
+	// no unique violation on purpose: postgres would write the email into its own log
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO accounts (email, password_hash, password_salt)
 		 VALUES ($1, $2, $3)
+		 ON CONFLICT (email) DO NOTHING
 		 RETURNING id`,
 		email, hash, salt,
 	).Scan(&id)
-
-	var pgxErr *pgconn.PgError
-	if errors.As(err, &pgxErr) && pgxErr.Code == "23505" {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrEmailTaken
 	}
 	return id, err
@@ -84,10 +83,19 @@ func (s *Store) AccountAuth(ctx context.Context, id int64) (Account, error) {
 	return a, err
 }
 
-func (s *Store) UpdatePassword(ctx context.Context, id int64, hash, salt []byte) error {
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE accounts SET password_hash = $2, password_salt = $3 WHERE id = $1`,
-		id, hash, salt,
+// changePassword also ends every other session and every open enrollment token: whoever knew the old
+// password must not be able to add a device with it. verified is the hash the caller just checked,
+// if it is not the current one anymore nothing happens and ErrNotFound comes back
+func (s *Store) ChangePassword(ctx context.Context, id int64, verified, hash, salt, keepSession []byte) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	tag, err := tx.Exec(ctx,
+		`UPDATE accounts SET password_hash = $3, password_salt = $4 WHERE id = $1 AND password_hash = $2`,
+		id, verified, hash, salt,
 	)
 	if err != nil {
 		return err
@@ -95,7 +103,13 @@ func (s *Store) UpdatePassword(ctx context.Context, id int64, hash, salt []byte)
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `DELETE FROM enrollment_tokens WHERE account_id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE account_id = $1 AND token_hash <> $2`, id, keepSession); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // deleteAccount cascades devices, sessions, tokens, usage and backup rows and returns

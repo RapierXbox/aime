@@ -12,8 +12,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +23,8 @@ var ErrBadPath = errors.New("path escapes blob root")
 
 type Dir struct {
 	root string // absolute
+	// keeps the sweep from removing an empty owner dir while Write is about to put a file into it
+	ownerDirs sync.RWMutex
 }
 
 func Open(root string) (*Dir, error) {
@@ -44,10 +48,6 @@ func Open(root string) (*Dir, error) {
 // written to a .part file first, so a torn upload never shows up as a complete blob
 func (d *Dir) Write(owner int64, r io.Reader) (rel string, size int64, sum string, err error) {
 	ownerDir := strconv.FormatInt(owner, 10)
-	if err = os.MkdirAll(filepath.Join(d.root, ownerDir), 0o700); err != nil {
-		return "", 0, "", err
-	}
-
 	var rnd [16]byte
 	if _, err = rand.Read(rnd[:]); err != nil {
 		return "", 0, "", err
@@ -56,7 +56,7 @@ func (d *Dir) Write(owner int64, r io.Reader) (rel string, size int64, sum strin
 	final := filepath.Join(d.root, filepath.FromSlash(rel))
 	part := final + ".part"
 
-	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := d.create(part)
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -77,6 +77,15 @@ func (d *Dir) Write(owner int64, r io.Reader) (rel string, size int64, sum strin
 	}
 	syncDir(filepath.Dir(final)) // the rename itself is durable only once the directory is
 	return rel, size, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (d *Dir) create(p string) (*os.File, error) {
+	d.ownerDirs.RLock()
+	defer d.ownerDirs.RUnlock()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
 func syncDir(p string) {
@@ -123,15 +132,22 @@ type SweepResult struct {
 	Bytes int64
 }
 
-// Sweep removes files nobody references and empty owner dirs. files younger than
-// minAge are left alone: an upload writes its file before the row exists.
-// symlinks are never followed
-func (d *Dir) Sweep(keep func(rel string) bool, minAge time.Duration) (SweepResult, error) {
+// what Write creates; the sweep deletes nothing else, BACKUP_DIR may point at a shared directory
+var blobName = regexp.MustCompile(`^[0-9]+/[0-9a-f]{32}\.bin(\.part)?$`)
+
+// Sweep removes files nobody references and empty owner dirs. files changed after
+// cutoff are left alone: an upload writes its file before the row exists, so cutoff has to
+// lie well before the moment keep was filled. symlinks are never followed
+func (d *Dir) Sweep(keep func(rel string) bool, cutoff time.Time) (SweepResult, error) {
 	var res SweepResult
-	cutoff := time.Now().Add(-minAge)
+	var unreadable error
 	err := filepath.WalkDir(d.root, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			if p == d.root {
+				return err
+			}
+			unreadable = errors.Join(unreadable, err) // lost+found for example, the rest still gets swept
+			return nil
 		}
 		if p == d.root || e.IsDir() {
 			return nil
@@ -144,7 +160,8 @@ func (d *Dir) Sweep(keep func(rel string) bool, minAge time.Duration) (SweepResu
 		if err != nil {
 			return nil
 		}
-		if keep(filepath.ToSlash(rel)) {
+		rel = filepath.ToSlash(rel)
+		if !blobName.MatchString(rel) || keep(rel) {
 			return nil
 		}
 		if err := os.Remove(p); err == nil {
@@ -158,14 +175,16 @@ func (d *Dir) Sweep(keep func(rel string) bool, minAge time.Duration) (SweepResu
 	}
 
 	// owner dirs left empty after deletes
+	d.ownerDirs.Lock()
+	defer d.ownerDirs.Unlock()
 	entries, err := os.ReadDir(d.root)
 	if err != nil {
 		return res, err
 	}
 	for _, e := range entries {
-		if e.IsDir() {
+		if _, err := strconv.ParseInt(e.Name(), 10, 64); err == nil && e.IsDir() {
 			_ = os.Remove(filepath.Join(d.root, e.Name())) // fails while non empty, which is fine
 		}
 	}
-	return res, nil
+	return res, unreadable
 }

@@ -78,6 +78,18 @@ func (s *Store) CountBackups(ctx context.Context, accountID int64) (int, error) 
 	return n, err
 }
 
+const (
+	totalStoredQuery = `SELECT coalesce(sum(size_bytes), 0) FROM backups`
+	totalCapLock     = 7_201 // advisory lock key, any constant only we use
+)
+
+// totalStored is the byte count of all accounts together
+func (s *Store) TotalStored(ctx context.Context) (int64, error) {
+	var total int64
+	err := s.pool.QueryRow(ctx, totalStoredQuery).Scan(&total)
+	return total, err
+}
+
 // every query is scoped by account, so one account can never see another ones rows
 func (s *Store) GetBackup(ctx context.Context, accountID, id int64) (Backup, error) {
 	return scanBackup(s.pool.QueryRow(ctx,
@@ -123,7 +135,15 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
-	// the update takes the row lock and hands out the version in one step
+	if err := lockAccount(ctx, tx, accountID); err != nil {
+		return Backup{}, err
+	}
+	used, _, err := settleStorageTx(ctx, tx, accountID, pricer, time.Now())
+	if err != nil {
+		return Backup{}, err
+	}
+
+	// after the settlement, the quota check below needs the balance that is really left
 	var version int
 	var balance int64
 	err = tx.QueryRow(ctx,
@@ -132,20 +152,11 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 		 RETURNING backup_version_seq, balance_microcredits`,
 		accountID,
 	).Scan(&version, &balance)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Backup{}, ErrNotFound
-	}
 	if err != nil {
 		return Backup{}, err
 	}
-
 	if nb.Version != 0 && nb.Version != version {
 		return Backup{}, ErrBackupVersion // the rollback gives the number back
-	}
-
-	used, _, err := settleStorageTx(ctx, tx, accountID, pricer, time.Now())
-	if err != nil {
-		return Backup{}, err
 	}
 
 	var count, headVersion int
@@ -163,8 +174,12 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 		return Backup{}, ErrStorageQuota
 	}
 	if q.TotalCapBytes > 0 {
+		// the cap spans accounts, their row locks do not keep two of them from filling it together
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, totalCapLock); err != nil {
+			return Backup{}, err
+		}
 		var total int64
-		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(size_bytes), 0) FROM backups`).Scan(&total); err != nil {
+		if err := tx.QueryRow(ctx, totalStoredQuery).Scan(&total); err != nil {
 			return Backup{}, err
 		}
 		if total+nb.SizeBytes > q.TotalCapBytes {
