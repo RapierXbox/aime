@@ -70,7 +70,13 @@ fn remove_leftovers() {
         .flatten()
     {
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with("aime-backup-") && old(&entry) {
+        // only names as made above, a process id and a count
+        let ours = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("aime-backup-"))
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(id, count)| id.parse::<u32>().is_ok() && count.parse::<u32>().is_ok());
+        if ours && old(&entry) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }

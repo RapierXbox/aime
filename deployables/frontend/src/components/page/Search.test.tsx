@@ -6,7 +6,13 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Activity } from "react";
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { commands, events, type SearchHit, type SearchIndex } from "@/bindings";
 import AimeSession from "@/components/AimeSession";
 import { useAuthStore } from "@/lib/AuthStore";
@@ -216,6 +222,37 @@ it("says that the index is built again instead of finding nothing", async () => 
   expect(commands.searchMail).toHaveBeenCalledTimes(1);
   await click("Search again");
   expect(await screen.findByText("Roof invoice")).toBeTruthy();
+});
+
+it("does not search a failed search again by itself", async () => {
+  vi.mocked(commands.searchMail).mockResolvedValue({
+    status: "error",
+    error: { kind: "IndexRebuilding" },
+  });
+  const client = new QueryClient();
+  const page = (mode: "visible" | "hidden") => (
+    <QueryClientProvider client={client}>
+      <AimeSession />
+      <Activity mode={mode}>
+        <Search />
+      </Activity>
+    </QueryClientProvider>
+  );
+  const { rerender } = render(page("visible"));
+  await search("bills");
+  await screen.findByRole("alert");
+
+  // the window comes back, the network too, the settings are opened and closed
+  await act(async () => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+  });
+  rerender(page("hidden"));
+  await act(async () => rerender(page("visible")));
+  focusManager.setFocused(undefined);
+  expect(commands.searchMail).toHaveBeenCalledOnce();
 });
 
 it("does not call a half indexed mailbox empty", async () => {
