@@ -114,6 +114,17 @@ jobs:
           docker exec aime-backend-1 printenv BILLING_ENFORCE | grep -x false
           docker exec aime-backend-1 printenv START_CREDITS | grep -xE '[1-9][0-9]*'
 
+      - name: Bad settings stop the deploy
+        run: |
+          for bad in '"trusted_proxies": ["proxy.example.com"]' '"trusted_proxies": ["192.0.2.999"]' '"trusted_proxies": "192.0.2.7"' \
+            '"billing": {"enforce": "flase"}' '"billing": {"start_credits": -1}' '"billing": {"start_credits": 1000001}'; do
+            if ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e "{\"aime_group\": {\"env\": \"int\", $bad}}" > /tmp/bad.log; then
+              echo "deployed with $bad"; exit 1
+            fi
+            grep -q 'has to be a list of ip addresses' /tmp/bad.log || { cat /tmp/bad.log; exit 1; }
+          done
+        working-directory: ansible
+
       # the images of the stack once more, with a second proxy in front of caddy
       - name: Check the client address behind another proxy
         run: .github/scripts/check-proxy.sh -e @ci.yml
