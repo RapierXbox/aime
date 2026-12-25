@@ -56,7 +56,7 @@ two more things need the https address: release builds of the app (`AIME_API_URL
 the auth conists of two main parts, both of which are pq. passkeys are an extra way to log in and are not, see below.
 #### master backup key
 this is a on device generated 128bit key used for encrypting your backups. this is never send in any way to the server.
-you can transfer it to other devices via a qr code, 12 words or via your icloud keychain. if possible its encryptet in storage via biometrics.
+you can transfer it to other devices via 12 words or a qr code with these words. it is stored in the keyring of your system. icloud keychain and biometrics are not built yet.
 
 an account can store 5 GB, all its backups together (`aime.backup.account_cap_gb`, or `BACKUP_ACCOUNT_CAP_GB` for the backend, 0 = no limit), no matter how many credits it has. the app never deletes a backup on its own: when there is no space left it says so, and the user picks an old one to delete. accounts that are above the limit keep everything, they only cannot upload.
 #### devices sessions and enrollment
