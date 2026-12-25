@@ -172,6 +172,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Profile = s.chatProfile(ctx, accountID, model)
+
 	// from here on a hold that gets lost is booked in full
 	if err := s.markSent(ctx, accountID, hold); err != nil {
 		s.releaseHold(ctx, accountID, hold)
@@ -187,11 +189,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, llm.ErrUnavailable) {
 			level = s.Log.Error // stays like this until the operator does something
 		}
-		level("chat call failed", "error", err, "model", model.Name, "backend", model.Backend, "started", res.Started)
+		level("chat call failed", "error", err, "model", model.Name, "backend", model.Backend, "started", res.Started, "profile", req.Profile != "")
 	}
 	if err != nil && !res.Started {
 		s.releaseHold(ctx, accountID, hold)
-		s.failChat(answer, err, nil)
+		s.failChat(answer, s.profileProblem(ctx, accountID, model, req.Profile, err), nil)
 		return
 	}
 	usage := s.settleHold(ctx, accountID, hold, worst, model, req, res)
@@ -383,6 +385,10 @@ func (s *Server) failChat(answer *chatWriter, err error, usage *chatUsage) {
 			wait = e.RetryAfter
 		}
 		retryAfter(answer.w, wait)
+	case errors.Is(err, llm.ErrProfileLimited):
+		status, res.Error = http.StatusForbidden, "the model provider limits this account"
+	case errors.Is(err, llm.ErrProfileGone):
+		status, res.Error = http.StatusBadGateway, "the model is not available for this account"
 	case errors.Is(err, llm.ErrRejected):
 		status, res.Error = http.StatusBadRequest, "the model did not accept the request, it may be too long"
 	case errors.Is(err, llm.ErrUnavailable):

@@ -38,6 +38,8 @@ type Server struct {
 	chatMu   sync.Mutex
 	chatting map[int64]int // calls at once per account
 
+	profilesFrom map[string]time.Time // by backend, no new user profiles before. under chatMu
+
 	// per client ip; clients behind one nat/wg hub share a bucket
 	limitAuth   *ipLimiter // login + signup (argon2)
 	limitPublic *ipLimiter // other unauthenticated routes
@@ -65,6 +67,7 @@ func New(cfg *config.Config, st *store.Store, log *slog.Logger, m *metrics.Metri
 		s.llm = llm.New(cfg.LLM)
 		s.chatSem = make(chan struct{}, cfg.LLM.Concurrency)
 		s.chatting = make(map[int64]int)
+		s.profilesFrom = map[string]time.Time{}
 		s.limitChat = newIPLimiter(rate.Every(time.Minute/time.Duration(cfg.LLM.AccountPerMinute)), cfg.LLM.AccountPerMinute)
 	}
 	if cfg.SignupsPerDay > 0 {
