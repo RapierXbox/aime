@@ -1,6 +1,7 @@
 //! Devices with real databases and a server that keeps the rules of the backend, until told otherwise
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -16,7 +17,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
 use super::{
     files::{self, CopyKind},
-    schema, BackupActivity, BackupProblem, BackupServer, Backups, NewBackup, OnProgress,
+    schema, BackupActivity, BackupProblem, BackupServer, Backups, KeyStore, NewBackup, OnProgress,
     ServerBackup, ServerBackups,
 };
 use crate::{
@@ -84,6 +85,9 @@ fn remove_leftovers() {
 
 #[derive(Default)]
 struct Stored {
+    /// who is logged in
+    account: i64,
+    logged_out: bool,
     backups: Vec<(ServerBackup, Vec<u8>)>,
     versions: i64,
     downloads: u32,
@@ -104,6 +108,11 @@ struct Server(Arc<Mutex<Stored>>);
 
 #[async_trait]
 impl BackupServer for Server {
+    async fn account(&self) -> Result<Option<i64>, AimeError> {
+        let stored = self.0.lock().unwrap();
+        Ok((!stored.logged_out).then_some(stored.account))
+    }
+
     async fn list(&self) -> Result<ServerBackups, AimeError> {
         let stored = self.0.lock().unwrap();
         Ok(ServerBackups {
@@ -166,19 +175,49 @@ impl BackupServer for Server {
     }
 }
 
+/// The entries by account, `None` is the one of older versions of the app
 #[derive(Clone, Default)]
-struct Keyring(Arc<Mutex<Option<String>>>);
+struct Keyring(
+    Arc<Mutex<HashMap<Option<i64>, String>>>,
+    Arc<Mutex<Option<Broken>>>,
+);
 
-impl SecretStore for Keyring {
-    fn load(&self) -> Result<Option<String>, AppError> {
-        Ok(self.0.lock().unwrap().clone())
+/// The one thing that does not work in the keyring
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Broken {
+    Load(Option<i64>),
+    Save(Option<i64>),
+    Delete(Option<i64>),
+    /// the next save works, but the entry cannot be read afterwards
+    ReadBack(Option<i64>),
+}
+
+impl Keyring {
+    fn check(&self, what: Broken) -> Result<(), AppError> {
+        match *self.1.lock().unwrap() == Some(what) {
+            true => Err(AppError::KeyringLoadError),
+            false => Ok(()),
+        }
     }
-    fn save(&self, secret: &str) -> Result<(), AppError> {
-        *self.0.lock().unwrap() = Some(secret.to_owned());
+}
+
+impl KeyStore for Keyring {
+    fn load(&self, account: Option<i64>) -> Result<Option<String>, AppError> {
+        self.check(Broken::Load(account))?;
+        Ok(self.0.lock().unwrap().get(&account).cloned())
+    }
+    fn save(&self, account: Option<i64>, words: &str) -> Result<(), AppError> {
+        self.check(Broken::Save(account))?;
+        self.0.lock().unwrap().insert(account, words.to_owned());
+        let mut broken = self.1.lock().unwrap();
+        if *broken == Some(Broken::ReadBack(account)) {
+            *broken = Some(Broken::Load(account));
+        }
         Ok(())
     }
-    fn delete(&self) -> Result<(), AppError> {
-        *self.0.lock().unwrap() = None;
+    fn delete(&self, account: Option<i64>) -> Result<(), AppError> {
+        self.check(Broken::Delete(account))?;
+        self.0.lock().unwrap().remove(&account);
         Ok(())
     }
 }
@@ -241,9 +280,9 @@ impl<S: BackupServer + Clone + 'static> Device<S> {
         Self::start(self.dir, self.keyring, self.server).await
     }
 
-    fn turn_on(&self) -> String {
+    async fn turn_on(&self) -> String {
         let key = self.backups.new_key().unwrap();
-        self.backups.keep_new_key().unwrap();
+        self.backups.keep_new_key().await.unwrap();
         key.words.join(" ")
     }
 
@@ -292,8 +331,8 @@ impl<S: BackupServer + Clone + 'static> Device<S> {
     }
 
     /// kind and name, newest first
-    fn copies(&self) -> Vec<(CopyKind, String)> {
-        let copies = self.backups.status().unwrap().copies;
+    async fn copies(&self) -> Vec<(CopyKind, String)> {
+        let copies = self.backups.status().await.unwrap().copies;
         copies.into_iter().map(|it| (it.kind, it.name)).collect()
     }
 
@@ -307,14 +346,14 @@ impl<S: BackupServer + Clone + 'static> Device<S> {
 
     /// A restore that has to fail with this error and change nothing
     async fn cannot_restore(&self, id: i64, error: AimeError) {
-        let (mails, copies) = (self.mails().await, self.copies());
+        let (mails, copies) = (self.mails().await, self.copies().await);
         assert_eq!(self.backups.restore(id).await, Err(error.clone()));
         assert_eq!(
-            self.backups.status().unwrap().activity,
+            self.backups.status().await.unwrap().activity,
             BackupActivity::Failed { error }
         );
         assert_eq!(self.mails().await, mails);
-        assert_eq!(self.copies(), copies);
+        assert_eq!(self.copies().await, copies);
         assert!(!self.work_dir().exists());
     }
 }
@@ -324,7 +363,7 @@ async fn one_backup() -> (Server, Device, String) {
     let server = Server::default();
     let laptop = Device::new(&server).await;
     laptop.write("hello").await;
-    let words = laptop.turn_on();
+    let words = laptop.turn_on().await;
     laptop.backups.create().await.unwrap();
     (server, laptop, words)
 }
@@ -336,12 +375,12 @@ async fn a_new_device_gets_the_mail_of_another_one() {
     laptop.write("hello").await;
     laptop.set_search("on").await;
 
-    assert!(!laptop.backups.status().unwrap().enabled);
+    assert!(!laptop.backups.status().await.unwrap().enabled);
     assert_eq!(
         laptop.backups.create().await,
         Err(AimeError::BackupKeyMissing)
     );
-    let words = laptop.turn_on();
+    let words = laptop.turn_on().await;
     laptop.backups.create().await.unwrap();
     laptop.write("not in the backup").await;
     assert!(!laptop.work_dir().exists());
@@ -356,7 +395,7 @@ async fn a_new_device_gets_the_mail_of_another_one() {
     // only downloaded so far, a restart alone does not change that
     let desktop = desktop.restart().await;
     assert_eq!(desktop.mails().await, ["own mail"]);
-    let copies = desktop.copies();
+    let copies = desktop.copies().await;
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].0, CopyKind::Downloaded);
 
@@ -366,23 +405,23 @@ async fn a_new_device_gets_the_mail_of_another_one() {
     // the other device sends mail to the server for the search, this one was not asked
     assert_eq!(desktop.search().await, None);
     assert_eq!(
-        desktop.backups.status().unwrap().activity,
+        desktop.backups.status().await.unwrap().activity,
         BackupActivity::Idle
     );
 
     // and back, nothing is lost on the way
     desktop.write("after the restore").await;
-    let copies = desktop.copies();
+    let copies = desktop.copies().await;
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].0, CopyKind::Replaced);
     desktop.backups.use_copy(&copies[0].1).await.unwrap();
     let desktop = desktop.restart().await;
     assert_eq!(desktop.mails().await, ["own mail"]);
-    let copies = desktop.copies();
+    let copies = desktop.copies().await;
     assert_eq!(copies.len(), 1);
 
     desktop.backups.delete_copy(&copies[0].1).unwrap();
-    assert!(desktop.copies().is_empty());
+    assert!(desktop.copies().await.is_empty());
 }
 
 #[tokio::test]
@@ -394,7 +433,7 @@ async fn a_restore_keeps_the_settings_of_the_device() {
     laptop.backups.restore(laptop.newest().await).await.unwrap();
     laptop
         .backups
-        .use_copy(&laptop.copies()[0].1)
+        .use_copy(&laptop.copies().await[0].1)
         .await
         .unwrap();
     assert_eq!(
@@ -445,14 +484,14 @@ async fn a_wrong_key_is_noticed_before_anything_happens() {
         (&*other.words(), AimeError::WrongBackupKey),
     ] {
         assert_eq!(desktop.backups.enter_key(words).await, Err(error));
-        assert!(!desktop.backups.status().unwrap().enabled);
-        assert_eq!(*desktop.keyring.0.lock().unwrap(), None);
+        assert!(!desktop.backups.status().await.unwrap().enabled);
+        assert!(desktop.keyring.0.lock().unwrap().is_empty());
     }
 
     // a new key although there are backups already: they are listed, but only for their own key
     let list = desktop.backups.list().await.unwrap();
     assert_eq!(list.backups[0].problem, Some(BackupProblem::NoKey));
-    desktop.turn_on();
+    desktop.turn_on().await;
     let list = desktop.backups.list().await.unwrap();
     assert_eq!(list.backups[0].problem, Some(BackupProblem::OtherKey));
     let id = list.backups[0].id;
@@ -466,10 +505,10 @@ async fn a_wrong_key_is_noticed_before_anything_happens() {
     );
     desktop.backups.new_key().unwrap();
     assert_eq!(
-        desktop.backups.keep_new_key(),
+        desktop.backups.keep_new_key().await,
         Err(AimeError::BackupKeyExists)
     );
-    desktop.backups.forget_key().unwrap();
+    desktop.backups.forget_key().await.unwrap();
     desktop.backups.enter_key(&words).await.unwrap();
     let desktop = desktop.restart().await;
     assert_eq!(
@@ -477,6 +516,176 @@ async fn a_wrong_key_is_noticed_before_anything_happens() {
         None
     );
     drop(laptop);
+}
+
+/// The server as another account sees it, with no backups yet
+fn account(id: i64) -> Server {
+    let server = Server::default();
+    server.0.lock().unwrap().account = id;
+    server
+}
+
+#[tokio::test]
+async fn the_key_of_one_account_is_not_used_by_the_next_one() {
+    let (server, laptop, words) = one_backup().await;
+    let Device {
+        dir, keyring, db, ..
+    } = laptop;
+    files::close(&db).await;
+
+    let other = Device::start(dir, keyring, account(2)).await;
+    let status = other.backups.status().await.unwrap();
+    assert!(!status.enabled && !status.unclaimed);
+    assert_eq!(
+        other.backups.create().await,
+        Err(AimeError::BackupKeyMissing)
+    );
+    assert_ne!(other.turn_on().await, words);
+    // removes its own key only
+    other.backups.remove_local().await.unwrap();
+
+    let Device {
+        dir, keyring, db, ..
+    } = other;
+    files::close(&db).await;
+    let laptop = Device::start(dir, keyring, server).await;
+    assert!(laptop.backups.status().await.unwrap().enabled);
+    laptop.backups.create().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_key_of_an_older_version_goes_to_the_account_whose_backups_it_opens() {
+    let (server, laptop, words) = one_backup().await;
+    let Device {
+        dir, keyring, db, ..
+    } = laptop;
+    files::close(&db).await;
+    // as an older version stored it, without an account
+    *keyring.0.lock().unwrap() = HashMap::from([(None, words.clone())]);
+
+    // another account cannot tell that it is its own, so it is neither used nor lost
+    let other = Device::start(dir, keyring, account(2)).await;
+    let status = other.backups.status().await.unwrap();
+    assert!(!status.enabled && status.unclaimed);
+    other.backups.remove_local().await.unwrap();
+    assert_eq!(
+        *other.keyring.0.lock().unwrap(),
+        HashMap::from([(None, words.clone())])
+    );
+
+    let Device {
+        dir, keyring, db, ..
+    } = other;
+    files::close(&db).await;
+    let laptop = Device::start(dir, keyring, server).await;
+    let status = laptop.backups.status().await.unwrap();
+    assert!(status.enabled && !status.unclaimed);
+    assert_eq!(
+        *laptop.keyring.0.lock().unwrap(),
+        HashMap::from([(Some(0), words)])
+    );
+}
+
+#[tokio::test]
+async fn a_key_of_an_older_version_without_backups_waits_for_the_user() {
+    let device = Device::new(&Server::default()).await;
+    let words = super::key::BackupKey::generate().words().to_string();
+    device.keyring.0.lock().unwrap().insert(None, words.clone());
+    assert!(device.backups.status().await.unwrap().unclaimed);
+
+    device.backups.claim_key().await.unwrap();
+    let status = device.backups.status().await.unwrap();
+    assert!(status.enabled && !status.unclaimed);
+    assert_eq!(
+        *device.keyring.0.lock().unwrap(),
+        HashMap::from([(Some(0), words)])
+    );
+}
+
+#[tokio::test]
+async fn an_old_key_that_does_not_open_the_backups_can_only_be_deleted() {
+    let (_server, laptop, _) = one_backup().await;
+    let words = super::key::BackupKey::generate().words().to_string();
+    *laptop.keyring.0.lock().unwrap() = HashMap::from([(None, words.clone())]);
+    let laptop = laptop.restart().await;
+
+    assert_eq!(
+        laptop.backups.claim_key().await,
+        Err(AimeError::WrongBackupKey)
+    );
+    assert_eq!(laptop.keyring.0.lock().unwrap().get(&None), Some(&words));
+    laptop.backups.forget_old_key().unwrap();
+    assert!(laptop.keyring.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_key_is_kept_however_the_keyring_fails_while_it_moves() {
+    for broken in [
+        Broken::Load(None),
+        Broken::Load(Some(0)),
+        Broken::Save(Some(0)),
+        Broken::ReadBack(Some(0)),
+        Broken::Delete(None),
+    ] {
+        let (_server, laptop, words) = one_backup().await;
+        *laptop.keyring.0.lock().unwrap() = HashMap::from([(None, words.clone())]);
+        let laptop = laptop.restart().await;
+        *laptop.keyring.1.lock().unwrap() = Some(broken);
+
+        // whatever is tried, the key stays somewhere and no other one takes its place
+        let _ = laptop.backups.status().await;
+        laptop.backups.new_key().unwrap();
+        assert!(laptop.backups.keep_new_key().await.is_err(), "{broken:?}");
+        let entries = laptop.keyring.0.lock().unwrap().clone();
+        assert!(!entries.is_empty(), "{broken:?}");
+        assert!(entries.values().all(|it| *it == words), "{broken:?}");
+
+        *laptop.keyring.1.lock().unwrap() = None;
+        let laptop = laptop.restart().await;
+        assert!(laptop.backups.status().await.unwrap().enabled);
+        laptop.backups.create().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_read_is_not_overwritten() {
+    let (server, laptop, words) = one_backup().await;
+    let other = super::key::BackupKey::generate().words().to_string();
+    // the account has a key of its own, and an old one that opens its backups is here too
+    let entries = HashMap::from([(Some(0), other), (None, words.clone())]);
+    *laptop.keyring.0.lock().unwrap() = entries.clone();
+    let laptop = laptop.restart().await;
+    *laptop.keyring.1.lock().unwrap() = Some(Broken::Load(Some(0)));
+
+    assert_eq!(
+        laptop.backups.status().await.err(),
+        Some(AimeError::Keyring)
+    );
+    assert_eq!(
+        laptop.backups.enter_key(&words).await,
+        Err(AimeError::Keyring)
+    );
+    laptop.backups.new_key().unwrap();
+    assert_eq!(laptop.backups.keep_new_key().await, Err(AimeError::Keyring));
+    assert_eq!(*laptop.keyring.0.lock().unwrap(), entries);
+    drop(server);
+}
+
+#[tokio::test]
+async fn turning_off_also_forgets_a_key_that_could_not_be_moved() {
+    let (_server, laptop, words) = one_backup().await;
+    *laptop.keyring.0.lock().unwrap() = HashMap::from([(None, words)]);
+    let laptop = laptop.restart().await;
+    *laptop.keyring.1.lock().unwrap() = Some(Broken::Delete(None));
+    assert!(laptop.backups.status().await.unwrap().enabled);
+    assert_eq!(laptop.keyring.0.lock().unwrap().len(), 2);
+    assert_eq!(laptop.backups.forget_key().await, Err(AimeError::Keyring));
+
+    *laptop.keyring.1.lock().unwrap() = None;
+    laptop.backups.forget_key().await.unwrap();
+    assert!(laptop.keyring.0.lock().unwrap().is_empty());
+    let status = laptop.backups.status().await.unwrap();
+    assert!(!status.enabled && !status.unclaimed);
 }
 
 #[tokio::test]
@@ -523,7 +732,7 @@ async fn a_server_that_changes_a_backup_is_noticed() {
     server.0.lock().unwrap().backups[1] = new;
     laptop.backups.restore(id).await.unwrap();
     assert_eq!(
-        laptop.backups.status().unwrap().activity,
+        laptop.backups.status().await.unwrap().activity,
         BackupActivity::Idle
     );
 }
@@ -576,12 +785,12 @@ async fn a_full_account_goes_on_once_the_user_deletes_a_backup() {
 async fn leaving_a_computer_removes_the_key_and_every_copy() {
     let (_server, laptop, _) = one_backup().await;
     laptop.backups.restore(laptop.newest().await).await.unwrap();
-    assert!(!laptop.copies().is_empty());
+    assert!(!laptop.copies().await.is_empty());
 
-    laptop.backups.remove_local().unwrap();
-    assert!(laptop.copies().is_empty());
-    assert!(!laptop.backups.status().unwrap().enabled);
-    assert!(laptop.keyring.load().unwrap().is_none());
+    laptop.backups.remove_local().await.unwrap();
+    assert!(laptop.copies().await.is_empty());
+    assert!(!laptop.backups.status().await.unwrap().enabled);
+    assert!(laptop.keyring.0.lock().unwrap().is_empty());
     // the mail in use is not a copy
     assert_eq!(laptop.mails().await, ["hello"]);
 }
@@ -593,7 +802,7 @@ async fn only_one_backup_or_restore_runs() {
     let (first, second) = tokio::join!(laptop.backups.create(), laptop.backups.restore(id));
     assert_eq!((first, second), (Ok(()), Err(AimeError::BackupRunning)));
     assert_eq!(
-        laptop.backups.status().unwrap().activity,
+        laptop.backups.status().await.unwrap().activity,
         BackupActivity::Idle
     );
 }
@@ -605,7 +814,7 @@ async fn a_change_of_the_database_goes_on_after_a_crash() {
     laptop.backups.restore(laptop.newest().await).await.unwrap();
     laptop
         .backups
-        .use_copy(&laptop.copies()[0].1)
+        .use_copy(&laptop.copies().await[0].1)
         .await
         .unwrap();
     // the old database was moved away, then the power went out
@@ -628,7 +837,7 @@ async fn a_database_in_use_is_not_replaced() {
     let (_server, laptop, _) = one_backup().await;
     laptop.write("second").await;
     laptop.backups.restore(laptop.newest().await).await.unwrap();
-    let copies = laptop.copies();
+    let copies = laptop.copies().await;
     laptop.backups.use_copy(&copies[0].1).await.unwrap();
 
     // another instance of the app still has it open
@@ -641,13 +850,13 @@ async fn a_database_in_use_is_not_replaced() {
     let laptop = laptop.restart().await;
     transaction.commit().await.unwrap();
     assert_eq!(
-        laptop.backups.status().unwrap().activity,
+        laptop.backups.status().await.unwrap().activity,
         BackupActivity::Failed {
             error: AimeError::Database
         }
     );
     assert_eq!(laptop.mails().await, ["hello", "second"]);
-    assert_eq!(laptop.copies(), copies);
+    assert_eq!(laptop.copies().await, copies);
     files::close(&other).await;
 
     // not at the next start either, only when asked again
@@ -773,13 +982,31 @@ async fn no_table_with_secrets_of_the_device() {
     assert_eq!(tables, known);
 }
 
+/// The stored login of a client
+#[derive(Default)]
+struct DeviceStore(Mutex<Option<String>>);
+
+impl SecretStore for DeviceStore {
+    fn load(&self) -> Result<Option<String>, AppError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn save(&self, secret: &str) -> Result<(), AppError> {
+        *self.0.lock().unwrap() = Some(secret.to_owned());
+        Ok(())
+    }
+    fn delete(&self) -> Result<(), AppError> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
 /// One device of an account on a real backend
 #[derive(Clone)]
 struct RealServer(Arc<AimeClient>);
 
 impl RealServer {
     async fn log_in(url: &str, email: &str, password: &str) -> Self {
-        let client = AimeClient::new(url, Box::new(Keyring::default()), Box::new(|_| {}));
+        let client = AimeClient::new(url, Box::new(DeviceStore::default()), Box::new(|_| {}));
         // fails for the second device, the account exists then
         let _ = client.sign_up(email, password).await;
         let method = LoginMethod::Password {
@@ -793,6 +1020,9 @@ impl RealServer {
 
 #[async_trait]
 impl BackupServer for RealServer {
+    async fn account(&self) -> Result<Option<i64>, AimeError> {
+        self.0.account_id().await
+    }
     async fn list(&self) -> Result<ServerBackups, AimeError> {
         self.0.backups().await
     }
@@ -832,7 +1062,7 @@ async fn end_to_end_with_a_real_backend() {
         .await
         .unwrap();
     laptop.write("small").await;
-    let words = laptop.turn_on();
+    let words = laptop.turn_on().await;
     laptop.backups.create().await.unwrap();
     laptop.write("later").await;
     laptop.backups.create().await.unwrap();
@@ -843,7 +1073,7 @@ async fn end_to_end_with_a_real_backend() {
     assert_eq!(list.len(), 2);
     assert!(list.iter().all(|it| it.problem.is_none()));
     desktop.backups.restore(list[1].id).await.unwrap();
-    let name = &desktop.copies()[0].1;
+    let name = &desktop.copies().await[0].1;
     desktop.backups.use_copy(name).await.unwrap();
     let desktop = desktop.restart().await;
     assert_eq!(desktop.mails().await, ["hello", "small"]);

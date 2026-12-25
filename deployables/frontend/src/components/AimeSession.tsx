@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { events, type BackupStatus } from "@/bindings";
 import LogOutDialog from "@/components/LogOutDialog";
 import { useAuthStore } from "@/lib/AuthStore";
+import { askAfterLogOut } from "@/lib/logOut";
 import { qk } from "@/lib/queryKeys";
 
 /** Follows the aime login, the search index and the backup, drops what was cached for the login after a logout */
@@ -37,7 +38,17 @@ export default function AimeSession() {
   useEffect(() => {
     if (status === "loggedOut")
       queryClient.removeQueries({ queryKey: qk.aime });
+    // the key belongs to the account
+    void queryClient.invalidateQueries({ queryKey: qk.backup });
   }, [status, queryClient]);
+
+  useEffect(() => {
+    const unlisten = events.aimeAuth.listen(({ payload: auth }) => {
+      if (auth.status === "LoggedOut" && auth.device_removed)
+        void askAfterLogOut("removed");
+    });
+    return () => void unlisten.then((f) => f());
+  }, []);
 
   return <LogOutDialog />;
 }

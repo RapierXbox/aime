@@ -47,21 +47,65 @@ pub fn set_password(
 #[cfg(not(debug_assertions))]
 /// Use one of the functions in this module to format the email address to the appropriate keyring key
 pub fn get_password(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     keyring_key: &str,
 ) -> Result<Option<String>, crate::AppError> {
-    app.keyring()
-        .get_password(KEYRING_SERVICE, &keyring_key)
-        .map_err(|e| AppError::KeyringLoadError)
+    // not through the plugin, it answers None for every error
+    let entry = keyring::Entry::new(KEYRING_SERVICE, keyring_key);
+    found(entry.and_then(|it| it.get_password()))
 }
 
 #[cfg(not(debug_assertions))]
 /// Use one of the functions in this module to format the keyring key
 pub fn delete_password(app: &tauri::AppHandle, keyring_key: &str) -> Result<(), crate::AppError> {
-    app.keyring()
-        .delete_password(KEYRING_SERVICE, keyring_key)
-        .inspect_err(|e| info!("could not delete {keyring_key:?} from keyring: {e:?}"))
-        .map_err(|_| crate::AppError::KeyringSaveError)
+    deleted(app.keyring().delete_password(KEYRING_SERVICE, keyring_key))
+        .inspect_err(|_| info!("could not delete {keyring_key:?} from keyring"))
+}
+
+/// Only a missing entry is None. A locked keyring must not look like there is nothing, a new secret
+/// would take the place of the old one.
+#[cfg(any(test, not(debug_assertions)))]
+fn found(read: keyring::Result<String>) -> Result<Option<String>, AppError> {
+    match read {
+        Ok(secret) => Ok(Some(secret)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        // not the error itself, it can carry the bytes of the secret
+        Err(_) => {
+            info!("could not read from the keyring");
+            Err(AppError::KeyringLoadError)
+        }
+    }
+}
+
+/// What is not there is deleted
+#[cfg(any(test, not(debug_assertions)))]
+fn deleted(result: keyring::Result<()>) -> Result<(), AppError> {
+    match result {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(AppError::KeyringSaveError),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn locked() -> keyring::Error {
+        keyring::Error::NoStorageAccess("locked".into())
+    }
+
+    #[test]
+    fn only_a_missing_entry_is_no_secret() {
+        assert!(matches!(found(Ok("a".into())), Ok(Some(_))));
+        assert!(matches!(found(Err(keyring::Error::NoEntry)), Ok(None)));
+        assert!(found(Err(locked())).is_err());
+    }
+
+    #[test]
+    fn deleting_what_is_not_there_works() {
+        assert!(deleted(Err(keyring::Error::NoEntry)).is_ok());
+        assert!(deleted(Err(locked())).is_err());
+    }
 }
 
 #[cfg(debug_assertions)]

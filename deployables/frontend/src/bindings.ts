@@ -97,6 +97,10 @@ export const commands = {
 	backupEnterKey: (words: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_enter_key", { words })),
 	/**  turns the backup off, without the words nobody can open the backups after that */
 	backupForgetKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_key")),
+	/**  uses the key of an older version of the app for this account */
+	backupClaimKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_claim_key")),
+	/**  deletes the key of an older version of the app */
+	backupForgetOldKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_old_key")),
 	/**  deletes the key and all copies on this device, the backups on the server stay */
 	backupRemoveLocal: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_remove_local")),
 	backupList: () => typedError<BackupList, AimeError>(__TAURI_INVOKE("backup_list")),
@@ -208,8 +212,10 @@ export type BackupProblem = "NoKey" | "OtherKey" |
 "TooNew";
 
 export type BackupStatus = {
-	/**  this device has a key */
+	/**  this device has a key for the account */
 	enabled: boolean,
+	/**  a key of an older version of the app is here, not tied to an account yet */
+	unclaimed: boolean,
 	activity: BackupActivity,
 	copies: LocalCopy[],
 };
