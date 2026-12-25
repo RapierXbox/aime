@@ -16,6 +16,8 @@ services:
     pull_policy: never
     environment:
       BACKEND: stub
+      PASSKEY_RP_ID: aime.example.com
+      PASSKEY_ORIGINS: https://aime.example.com
 
   caddy:
     image: ${CADDY_IMAGE:-aime-caddy}

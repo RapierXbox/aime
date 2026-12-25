@@ -64,6 +64,7 @@ impl From<ApiError> for AimeError {
         };
         match code {
             StatusCode::BAD_REQUEST => Self::Rejected { message },
+            StatusCode::CONFLICT if message.contains("passkey") => Self::Rejected { message },
             StatusCode::UNAUTHORIZED if !message.is_empty() => Self::WrongPassword,
             // a 404 from a proxy or a wrong url must not look like a removed device
             StatusCode::NOT_FOUND if message == "unknown device" => Self::UnknownDevice,

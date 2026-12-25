@@ -47,6 +47,14 @@ pub enum AimeError {
     WrongPassword,
     #[error("enrollment token is wrong, used or expired")]
     InvalidEnrollmentToken,
+    #[error("the server did not accept the passkey")]
+    PasskeyRefused,
+    #[error("could not open the browser")]
+    Browser,
+    #[error("the browser did not come back in time")]
+    BrowserTimeout,
+    #[error("cancelled")]
+    Cancelled,
     #[error("email is already registered")]
     EmailTaken,
     #[error("device is not on this account")]
@@ -139,6 +147,8 @@ pub enum LoginMethod {
     EnrollmentToken {
         token: String,
     },
+    /// asked for in the browser, see client/passkey.rs
+    Passkey,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -201,6 +211,19 @@ pub struct AimeDevice {
 /// Newtype because specta only exports an i64 when told how
 #[derive(Deserialize, Type)]
 pub struct DeviceId(#[specta(type = Number)] i64);
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+pub struct AimePasskey {
+    #[specta(type = Number)]
+    id: i64,
+    name: String,
+    created_at: String,
+    /// last login with it
+    last_used: Option<String>,
+}
+
+#[derive(Deserialize, Type)]
+pub struct PasskeyId(#[specta(type = Number)] i64);
 
 // no Debug: the token is a credential
 #[derive(Serialize, Deserialize, Type)]
@@ -360,6 +383,60 @@ pub async fn aime_create_enrollment_token(
     client: State<'_, AimeClient>,
 ) -> Result<EnrollmentToken, AimeError> {
     client.create_enrollment_token(&password).await
+}
+
+#[tauri::command]
+#[specta::specta]
+/// false if the server has passkeys turned off
+pub async fn aime_passkeys_offered(client: State<'_, AimeClient>) -> Result<bool, AimeError> {
+    client.passkeys_offered().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn aime_list_passkeys(
+    client: State<'_, AimeClient>,
+) -> Result<Vec<AimePasskey>, AimeError> {
+    client.passkeys().await
+}
+
+#[tauri::command]
+#[specta::specta]
+/// opens the browser and returns once the passkey is on the account
+pub async fn aime_add_passkey(
+    name: String,
+    password: String,
+    client: State<'_, AimeClient>,
+) -> Result<(), AimeError> {
+    client.add_passkey(&name, &password).await
+}
+
+#[tauri::command]
+#[specta::specta]
+/// ends a login with a passkey or a new passkey that waits for the browser
+pub fn aime_cancel_passkey(client: State<'_, AimeClient>) {
+    client.cancel_passkey();
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn aime_rename_passkey(
+    passkey_id: PasskeyId,
+    name: String,
+    client: State<'_, AimeClient>,
+) -> Result<(), AimeError> {
+    client.rename_passkey(passkey_id.0, &name).await
+}
+
+#[tauri::command]
+#[specta::specta]
+/// devices that logged in with it stay logged in
+pub async fn aime_delete_passkey(
+    passkey_id: PasskeyId,
+    password: String,
+    client: State<'_, AimeClient>,
+) -> Result<(), AimeError> {
+    client.delete_passkey(passkey_id.0, &password).await
 }
 
 #[tauri::command]

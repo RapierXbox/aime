@@ -61,6 +61,16 @@ export const commands = {
 	aimeAccount: () => typedError<AimeAccount, AimeError>(__TAURI_INVOKE("aime_account")),
 	/**  what was used in the last `days` (1 to 365) */
 	aimeUsage: (days: number) => typedError<AimeUsage, AimeError>(__TAURI_INVOKE("aime_usage", { days })),
+	/**  false if the server has passkeys turned off */
+	aimePasskeysOffered: () => typedError<boolean, AimeError>(__TAURI_INVOKE("aime_passkeys_offered")),
+	aimeListPasskeys: () => typedError<AimePasskey[], AimeError>(__TAURI_INVOKE("aime_list_passkeys")),
+	/**  opens the browser and returns once the passkey is on the account */
+	aimeAddPasskey: (name: string, password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_add_passkey", { name, password })),
+	/**  ends a login with a passkey or a new passkey that waits for the browser */
+	aimeCancelPasskey: () => __TAURI_INVOKE<void>("aime_cancel_passkey"),
+	aimeRenamePasskey: (passkeyId: PasskeyId, name: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_rename_passkey", { passkeyId, name })),
+	/**  devices that logged in with it stay logged in */
+	aimeDeletePasskey: (passkeyId: PasskeyId, password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_delete_passkey", { passkeyId, password })),
 	aimeListDevices: () => typedError<AimeDevice[], AimeError>(__TAURI_INVOKE("aime_list_devices")),
 	aimeRenameDevice: (deviceId: DeviceId, name: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_rename_device", { deviceId, name })),
 	/**  the device loses access at once, removing this device is the same as logging out */
@@ -131,9 +141,17 @@ export type AimeDevice = {
 	current: boolean,
 };
 
-export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
+export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "PasskeyRefused" } | { kind: "Browser" } | { kind: "BrowserTimeout" } | { kind: "Cancelled" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
 /**  the server found the input invalid and says why */
 { kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "Database" } | { kind: "Disk" } | { kind: "BackupKeyMissing" } | { kind: "BackupKeyExists" } | { kind: "InvalidBackupKey" } | { kind: "WrongBackupKey" } | { kind: "BackupRunning" } | { kind: "BackupLimit" } | { kind: "BackupConflict" } | { kind: "BackupGone" } | { kind: "BackupTooBig" } | { kind: "ServerFull" } | { kind: "BackupDamaged" } | { kind: "BackupTooNew" };
+
+export type AimePasskey = {
+	id: number,
+	name: string,
+	created_at: string,
+	/**  last login with it */
+	last_used: string | null,
+};
 
 export type AimeUsage = {
 	since: string,
@@ -294,7 +312,9 @@ export type LogOutResult = {
 /**  The ways to prove who you are. Each one is traded for an enrollment token. */
 export type LoginMethod = { kind: "Password"; email: string; password: string } | 
 /**  created on a device that is already logged in */
-{ kind: "EnrollmentToken"; token: string };
+{ kind: "EnrollmentToken"; token: string } | 
+/**  asked for in the browser, see client/passkey.rs */
+{ kind: "Passkey" };
 
 export type MailBox = "INBOX" | "SENT" | "DRAFT" | "STARRED" | "TRASH" | "SPAM";
 
@@ -334,6 +354,8 @@ export type NewBackupKey = {
 	/**  the words as a qr code, an svg image */
 	qr_code: string,
 };
+
+export type PasskeyId = number;
 
 export type Progress = ({ Update: {
 	completed: number,

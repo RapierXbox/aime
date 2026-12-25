@@ -164,7 +164,7 @@ func (m *Metrics) AddStorageBilled(accounts int, microcredits int64) {
 
 // --- auth + janitor ---
 
-// event: signup | login_ok | login_fail | enroll | verify_ok | verify_fail | logout
+// event: signup | login_ok | login_fail | enroll | verify_ok | verify_fail | logout | passkey_login | passkey_fail | passkey_add | passkey_delete
 func (m *Metrics) IncAuth(event string) { m.authEvents.WithLabelValues(event).Inc() }
 
 func (m *Metrics) AddPurged(table string, n int64) {

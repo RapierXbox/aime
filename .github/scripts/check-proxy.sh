@@ -64,6 +64,19 @@ for ip in 4 6; do
   check "bob past the proxy" 0 5 bob caddy "$fake" 10
 done
 
+# the page for passkeys is for the browser, with rules of its own. the link to it has the https address
+page=$(compose exec -T alice curl -fsSi http://proxy-outside/v1/passkey)
+for want in '^content-security-policy: default-src .none.' '^cache-control: no-store' 'src="/v1/passkey/page.js"'; do
+  grep -qi "$want" <<< "$page" || { echo "FAIL passkey page without $want"; exit 1; }
+done
+# shellcheck disable=SC2016 # for the shell in the container
+compose exec -T alice sh -c '
+  challenge=$(head -c 32 /dev/urandom | base64 | tr +/ -_ | tr -d =)
+  curl -fsS -d "{\"code_challenge\": \"$challenge\", \"redirect_port\": 50000, \"state\": \"0123456789abcdef\"}" \
+    http://proxy-outside/v1/auth/passkey/begin' | grep -q '"https://aime.example.com/v1/passkey#' \
+  || { echo "FAIL passkey link"; exit 1; }
+echo "ok   passkey page and link"
+
 echo "caddy does not know the proxy"
 start '[]' "$@"
 for ip in 4 6; do

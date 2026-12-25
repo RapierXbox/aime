@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { commands, type AimeDevice } from "@/bindings";
+import { commands, type AimeDevice, type AimePasskey } from "@/bindings";
 import AimeSession from "@/components/AimeSession";
 import { useAuthStore } from "@/lib/AuthStore";
 import AimeGate from "./AimeGate";
@@ -15,6 +15,12 @@ vi.mock("@/bindings", () => ({
     aimeAuth: vi.fn(),
     aimeAccount: vi.fn(),
     aimeUsage: vi.fn(),
+    aimePasskeysOffered: vi.fn(),
+    aimeListPasskeys: vi.fn(),
+    aimeAddPasskey: vi.fn(),
+    aimeCancelPasskey: vi.fn(),
+    aimeRenamePasskey: vi.fn(),
+    aimeDeletePasskey: vi.fn(),
     aimeListDevices: vi.fn(),
     aimeRenameDevice: vi.fn(),
     aimeRemoveDevice: vi.fn(),
@@ -40,6 +46,13 @@ const device = (id: number, name: string, current = false): AimeDevice => ({
   created_at: "2026-01-02T03:04:05Z",
   last_seen: null,
   current,
+});
+
+const passkey = (id: number, name: string): AimePasskey => ({
+  id,
+  name,
+  created_at: "2026-01-02T03:04:05Z",
+  last_used: null,
 });
 
 const click = async (name: string) =>
@@ -92,6 +105,10 @@ beforeEach(() => {
   );
   vi.mocked(commands.aimeListDevices).mockResolvedValue(
     ok([device(1, "laptop", true), device(2, "desktop")]),
+  );
+  vi.mocked(commands.aimePasskeysOffered).mockResolvedValue(ok(false));
+  vi.mocked(commands.aimeListPasskeys).mockResolvedValue(
+    ok([passkey(7, "phone")]),
   );
 });
 afterEach(cleanup);
@@ -203,6 +220,79 @@ it("changes the password", async () => {
     "wrong",
     PASSWORD,
   );
+});
+
+it("does not mention passkeys when the server has them off", async () => {
+  show(<SecuritySection />);
+  await vi.waitFor(() =>
+    expect(commands.aimePasskeysOffered).toHaveBeenCalled(),
+  );
+  expect(screen.queryByText("Passkeys")).toBeNull();
+  expect(commands.aimeListPasskeys).not.toHaveBeenCalled();
+});
+
+it("adds a passkey in the browser", async () => {
+  vi.mocked(commands.aimePasskeysOffered).mockResolvedValue(ok(true));
+  let answer = () => {};
+  vi.mocked(commands.aimeAddPasskey).mockReturnValue(
+    new Promise((resolve) => {
+      answer = () => resolve(ok(null));
+    }),
+  );
+  show(<SecuritySection />);
+  await screen.findByText("phone");
+  expect(screen.getByText(/withstand future quantum/)).toBeTruthy();
+  type("Password to add the passkey", PASSWORD);
+  // long enough for the field but not for the server, the browser must not open for it
+  type("Name of the new passkey, like phone", "a ");
+  await click("Add a passkey");
+  expect(commands.aimeAddPasskey).not.toHaveBeenCalled();
+  type("Name of the new passkey, like phone", " security key ");
+  await click("Add a passkey");
+  expect(await screen.findByText("Continue in your browser.")).toBeTruthy();
+  expect(commands.aimeAddPasskey).toHaveBeenCalledWith(
+    "security key",
+    PASSWORD,
+  );
+
+  vi.mocked(commands.aimeListPasskeys).mockResolvedValue(
+    ok([passkey(7, "phone"), passkey(8, "security key")]),
+  );
+  answer();
+  expect(await screen.findByText("security key")).toBeTruthy();
+  const field = screen.getByLabelText("Password to add the passkey");
+  expect((field as HTMLInputElement).value).toBe("");
+});
+
+it("renames a passkey and deletes it with the password", async () => {
+  vi.mocked(commands.aimePasskeysOffered).mockResolvedValue(ok(true));
+  vi.mocked(commands.aimeRenamePasskey).mockResolvedValue(ok(null));
+  vi.mocked(commands.aimeDeletePasskey).mockResolvedValueOnce({
+    status: "error",
+    error: { kind: "WrongPassword" },
+  });
+  show(<SecuritySection />);
+  await click("Rename");
+  type("New name", "old phone");
+  vi.mocked(commands.aimeListPasskeys).mockResolvedValue(
+    ok([passkey(7, "old phone")]),
+  );
+  await click("Save");
+  await screen.findByText("old phone");
+  expect(commands.aimeRenamePasskey).toHaveBeenCalledWith(7, "old phone");
+
+  await click("Delete");
+  type("Password to delete the passkey", "wrong");
+  await click("Delete passkey");
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Wrong password.",
+  );
+  vi.mocked(commands.aimeDeletePasskey).mockResolvedValue(ok(null));
+  vi.mocked(commands.aimeListPasskeys).mockResolvedValue(ok([]));
+  type("Password to delete the passkey", PASSWORD);
+  await click("Delete passkey");
+  await vi.waitFor(() => expect(screen.queryByText("old phone")).toBeNull());
+  expect(commands.aimeDeletePasskey).toHaveBeenLastCalledWith(7, PASSWORD);
 });
 
 it("ends at the login after the account was deleted", async () => {

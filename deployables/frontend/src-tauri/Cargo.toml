@@ -37,7 +37,7 @@ sqlx = { version = "0.8.6", features = ["runtime-tokio", "sqlite"] }
 thiserror = "2.0.18"
 zeroize = "1.8.2"
 oauth2 = {version= "5.0.0", features = ["timing-resistant-secret-traits"] }
-tokio = { version = "1.52.3", features = ["fs", "io-util", "macros", "net", "sync", "time"] }
+tokio = { version = "1.52.3", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-util = { version = "0.7.18", features = ["io"] }
 tauri-specta = {version= "2.0.0-rc.25", features = ["derive", "typescript"] }
 specta = {version="2.0.0-rc.25" }
@@ -63,6 +63,6 @@ qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
 # for #[tokio::test] on the async repo queries
-tokio = { version = "1.52.3", features = ["macros", "rt"] }
+tokio = { version = "1.52.3", features = ["macros", "rt", "test-util"] }
 # fake aime server
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
