@@ -46,9 +46,10 @@ func toBackupRes(b store.Backup) backupRes {
 }
 
 type backupListRes struct {
-	Backups          []backupRes `json:"backups"`      // newest first
-	NextVersion      int         `json:"next_version"` // for X-Backup-Version
-	StorageUsedBytes int64       `json:"storage_used_bytes"`
+	Backups           []backupRes `json:"backups"`      // newest first
+	NextVersion       int         `json:"next_version"` // for X-Backup-Version
+	StorageUsedBytes  int64       `json:"storage_used_bytes"`
+	StorageLimitBytes int64       `json:"storage_limit_bytes,omitempty"` // not there = no limit
 }
 
 // GET /v1/backups
@@ -70,7 +71,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	res := backupListRes{Backups: make([]backupRes, 0, len(list)), NextVersion: next}
+	res := backupListRes{Backups: make([]backupRes, 0, len(list)), NextVersion: next, StorageLimitBytes: s.backupQuota().AccountCapBytes}
 	for _, b := range list {
 		res.Backups = append(res.Backups, toBackupRes(b))
 		res.StorageUsedBytes += b.SizeBytes
@@ -95,7 +96,11 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w)
 		return
 	}
+	quota := s.backupQuota()
 	maxBytes := s.Cfg.MaxBackupMB << 20
+	if quota.AccountCapBytes > 0 {
+		maxBytes = min(maxBytes, quota.AccountCapBytes)
+	}
 
 	// a declared length is the only thing that lets us refuse before the bytes flow;
 	// go caps the body reader at Content-Length, so a client cannot exceed what it declared
@@ -106,7 +111,7 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.ContentLength > maxBytes {
 		result = "rejected"
-		s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("backup too large, max %d MB", s.Cfg.MaxBackupMB))
+		s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("backup too large, max %d MB", maxBytes>>20))
 		return
 	}
 	if r.ContentLength == 0 {
@@ -146,6 +151,10 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
+	if quota.AccountCapBytes > 0 && used+r.ContentLength > quota.AccountCapBytes {
+		result = s.rejectAccountFull(w)
+		return
+	}
 	if s.Billing.StorageBillable(used + r.ContentLength) {
 		if err := s.Billing.Precheck(r.Context(), accountID); err != nil {
 			result = s.rejectStorage(w, err)
@@ -174,7 +183,7 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, "version is not the next one, list again")
 		return
 	}
-	if quota := s.backupQuota(); quota.TotalCapBytes > 0 {
+	if quota.TotalCapBytes > 0 {
 		total, err := s.Store.TotalStored(r.Context())
 		if err != nil {
 			s.Log.Error("failed to read total storage", "error", err)
@@ -204,13 +213,14 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.Log.Warn("cannot extend write deadline", "error", err)
 	}
 
-	body := newUploadBody(http.MaxBytesReader(w, r.Body, maxBytes), rc, s.Cfg.BackupTimeout)
+	// everything above was checked for the declared length, so not a byte more than that
+	body := newUploadBody(http.MaxBytesReader(w, r.Body, r.ContentLength), rc, s.Cfg.BackupTimeout)
 	rel, size, sum, err := s.Blobs.Write(accountID, body)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			result = "rejected"
-			s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("backup too large, max %d MB", s.Cfg.MaxBackupMB))
+			s.writeError(w, http.StatusBadRequest, "body is longer than its Content-Length")
 			return
 		}
 		if body.err != nil {
@@ -250,7 +260,7 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 	// all bytes are here, a client that hangs up now must not cancel the commit halfway
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), backupCommitTimeout)
 	defer cancel()
-	b, err := s.Store.CreateBackup(commitCtx, accountID, s.backupQuota(), s.Billing, store.NewBackup{
+	b, err := s.Store.CreateBackup(commitCtx, accountID, quota, s.Billing, store.NewBackup{
 		Version:     version,
 		ParentID:    parentID,
 		StoragePath: rel,
@@ -268,6 +278,10 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		discard()
 		result = "rejected"
 		s.writeError(w, http.StatusConflict, "version is not the next one, list again")
+		return
+	case errors.Is(err, store.ErrAccountFull):
+		discard()
+		result = s.rejectAccountFull(w)
 		return
 	case errors.Is(err, store.ErrStorageQuota):
 		discard()
@@ -347,10 +361,11 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 
 func (s *Server) backupQuota() store.Quota {
 	return store.Quota{
-		MaxVersions:   s.Cfg.BackupMaxVersions,
-		FreeBytes:     s.Billing.FreeStorageBytes(),
-		Enforce:       s.Cfg.BillingEnforce,
-		TotalCapBytes: s.Cfg.BackupTotalCapGB << 30,
+		MaxVersions:     s.Cfg.BackupMaxVersions,
+		FreeBytes:       s.Billing.FreeStorageBytes(),
+		Enforce:         s.Cfg.BillingEnforce,
+		AccountCapBytes: s.Cfg.BackupAccountGB << 30,
+		TotalCapBytes:   s.Cfg.BackupTotalCapGB << 30,
 	}
 }
 
@@ -375,6 +390,12 @@ func (s *Server) acquireUpload(accountID int64) (release func(), ok bool) {
 		s.uploadMu.Unlock()
 		<-s.uploadSem
 	}, true
+}
+
+// rejectAccountFull returns the metric result label. the app tells it from the limit of versions by "limit of"
+func (s *Server) rejectAccountFull(w http.ResponseWriter) string {
+	s.writeError(w, http.StatusConflict, fmt.Sprintf("backup limit of %d GB per account reached, delete one first", s.Cfg.BackupAccountGB))
+	return "rejected"
 }
 
 // rejectStorage writes the precheck failure and returns the metric result label

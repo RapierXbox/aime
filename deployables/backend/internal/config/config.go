@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type Config struct {
 	BackupMaxVersions int           // per account
 	BackupTimeout     time.Duration // one upload or download
 	BackupConcurrency int           // uploads in flight server wide
+	BackupAccountGB   int64         // one account, all its backups together, 0 = unlimited
 	BackupTotalCapGB  int64         // all accounts together, 0 = unlimited
 
 	AuthConcurrency int // argon2 hashes at once, 64MiB each
@@ -41,6 +43,9 @@ type Config struct {
 
 	Passkeys *webauthn.WebAuthn // nil = passkey login is off
 }
+
+// more would overflow as bytes, and a negative cap counts as no cap
+const maxCapGB = math.MaxInt64 >> 30
 
 func Load() (*Config, error) {
 	httpaddr := getenv("HTTP_ADDR", ":8080")
@@ -81,8 +86,12 @@ func Load() (*Config, error) {
 	if err != nil || backup_concurrency < 1 {
 		return nil, fmt.Errorf("BACKUP_CONCURRENCY invalid: %s (need an integer >= 1)", getenv("BACKUP_CONCURRENCY", ""))
 	}
+	backup_account_cap_gb, err := strconv.Atoi(getenv("BACKUP_ACCOUNT_CAP_GB", "5"))
+	if err != nil || backup_account_cap_gb < 0 || int64(backup_account_cap_gb) > maxCapGB {
+		return nil, fmt.Errorf("BACKUP_ACCOUNT_CAP_GB invalid: %s (need an integer >= 0)", getenv("BACKUP_ACCOUNT_CAP_GB", ""))
+	}
 	backup_total_cap_gb, err := strconv.Atoi(getenv("BACKUP_TOTAL_CAP_GB", "0"))
-	if err != nil || backup_total_cap_gb < 0 {
+	if err != nil || backup_total_cap_gb < 0 || int64(backup_total_cap_gb) > maxCapGB {
 		return nil, fmt.Errorf("BACKUP_TOTAL_CAP_GB invalid: %s (need an integer >= 0)", getenv("BACKUP_TOTAL_CAP_GB", ""))
 	}
 	auth_concurrency, err := strconv.Atoi(getenv("AUTH_CONCURRENCY", "4"))
@@ -126,6 +135,7 @@ func Load() (*Config, error) {
 		BackupMaxVersions: backup_max_versions,
 		BackupTimeout:     backup_timeout,
 		BackupConcurrency: backup_concurrency,
+		BackupAccountGB:   int64(backup_account_cap_gb),
 		BackupTotalCapGB:  int64(backup_total_cap_gb),
 		AuthConcurrency:   auth_concurrency,
 		InferConcurrency:  infer_concurrency,

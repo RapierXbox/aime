@@ -203,6 +203,26 @@ func TestParallelUploadsStayBelowTheServerCap(t *testing.T) {
 	}
 }
 
+func TestParallelUploadsStayBelowTheAccountCap(t *testing.T) {
+	st, _ := testdb.Open(t)
+	ctx := context.Background()
+	q := store.Quota{MaxVersions: 100, FreeBytes: 1 << 40, AccountCapBytes: 100}
+	id := newAccount(t, st, "a@example.com")
+	var wg sync.WaitGroup
+	for i := range 20 { // 10 bytes each, room for 10
+		wg.Go(func() {
+			_, err := st.CreateBackup(ctx, id, q, perMBHour{}, store.NewBackup{StoragePath: fmt.Sprint(i), SizeBytes: 10})
+			if err != nil && !errors.Is(err, store.ErrAccountFull) {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if used, err := st.StorageUsed(ctx, id); err != nil || used != 100 {
+		t.Errorf("%d bytes stored (%v), the cap is 100", used, err)
+	}
+}
+
 func TestStalePasswordGetsNoEnrollmentToken(t *testing.T) {
 	st, db := testdb.Open(t)
 	ctx := context.Background()

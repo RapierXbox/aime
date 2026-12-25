@@ -82,6 +82,7 @@ services:
       TRUST_PROXY: "true" # only reachable through caddy
       BACKUP_DIR: /backups
       MAX_BACKUP_MB: ${MAX_BACKUP_MB:-5000}
+      BACKUP_ACCOUNT_CAP_GB: ${BACKUP_ACCOUNT_CAP_GB:-5}
       BACKUP_TOTAL_CAP_GB: ${BACKUP_TOTAL_CAP_GB:-0}
       PASSKEY_RP_ID: ${PASSKEY_RP_ID:-} # empty = passkeys are off
       PASSKEY_ORIGINS: ${PASSKEY_ORIGINS:-}

@@ -16,6 +16,7 @@ var (
 	ErrBackupVersion  = errors.New("version is not the next one")
 	ErrBackupBoundary = errors.New("prune boundary must be a full backup")
 	ErrStorageQuota   = errors.New("free storage exceeded on empty balance")
+	ErrAccountFull    = errors.New("account storage cap reached")
 	ErrStorageFull    = errors.New("server storage cap reached")
 )
 
@@ -119,10 +120,11 @@ type NewBackup struct {
 
 // Quota is what CreateBackup enforces under the account lock, where it cannot be raced
 type Quota struct {
-	MaxVersions   int
-	FreeBytes     int64 // per account before a positive balance is required
-	Enforce       bool  // BILLING_ENFORCE
-	TotalCapBytes int64 // whole server, 0 = unlimited
+	MaxVersions     int
+	FreeBytes       int64 // per account before a positive balance is required
+	Enforce         bool  // BILLING_ENFORCE
+	AccountCapBytes int64 // per account, whatever the balance is, 0 = unlimited
+	TotalCapBytes   int64 // whole server, 0 = unlimited
 }
 
 // createBackup does everything that must be atomic per account: bill the old byte
@@ -169,6 +171,9 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 	}
 	if count >= q.MaxVersions {
 		return Backup{}, ErrBackupLimit
+	}
+	if q.AccountCapBytes > 0 && used+nb.SizeBytes > q.AccountCapBytes {
+		return Backup{}, ErrAccountFull
 	}
 	if q.Enforce && balance <= 0 && used+nb.SizeBytes > q.FreeBytes {
 		return Backup{}, ErrStorageQuota
