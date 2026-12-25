@@ -12,7 +12,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second || c.BackupAccountGB != 5 {
+	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second || c.BackupAccountGB != 5 || c.SignupsPerDay != 0 {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 }
@@ -35,6 +35,7 @@ func TestBadValuesStopTheStart(t *testing.T) {
 		{"START_CREDITS", "-1"},
 		{"START_CREDITS", "2.5"},
 		{"START_CREDITS", "1000001"},
+		{"SIGNUPS_PER_DAY", "-1"},
 		{"TRUST_PROXY", "maybe"},
 		{"BILLING_ENFORCE", "maybe"},
 	} {

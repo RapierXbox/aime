@@ -41,6 +41,16 @@ func newIPLimiter(limit rate.Limit, burst int) *ipLimiter {
 	}
 }
 
+const day = 24 * time.Hour
+
+// newSignupLimiter remembers an address for a day, so it can run full. whoever does not fit in then shares
+// what one address may do at the login: enough for real people, and nobody can close the sign up for all
+func newSignupLimiter(perDay int) *ipLimiter {
+	l := newIPLimiter(rate.Every(day/time.Duration(perDay)), perDay)
+	l.overflow = rate.NewLimiter(rate.Every(3*time.Second), 10)
+	return l
+}
+
 func (l *ipLimiter) size() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

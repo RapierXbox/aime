@@ -44,11 +44,11 @@ the server needs a 64 bit debian or ubuntu, ssh for the user deploy and sudo wit
 #### https
 the stack itself has no https. caddy answers plain http on the wireguard ip, and the way of a request is: client, https proxy (not in this repo), caddy, backend. what that proxy has to do:
 - end https and pass everything on to `http://<wireguard ip>:80`, with all headers. `.github/scripts/proxy/nginx.conf` is an example that ci runs
-- add the address of the client to `X-Forwarded-For` (nginx: `$proxy_add_x_forwarded_for`) or replace the header with it. never pass on only what the client sent. `X-Forwarded-Proto` should be set too, nothing reads it yet
-- let backups through: bodies up to 5000 MB (`aime.backup.max_mb`), handed on while they come in and not collected first (nginx: `proxy_request_buffering off`), no time limit below 30 minutes for a whole request and none below 2 minutes for an answer. the app gives up after 2 minutes without progress
+- add the address of the client to `X-Forwarded-For` (nginx: `$proxy_add_x_forwarded_for`) or replace the header with it, as a plain address without brackets. never pass on only what the client sent. `X-Forwarded-Proto` should be set too, nothing reads it yet
+- let backups through: bodies up to 5000 MB (`aime.backup.max_mb`), handed on while they come in and not collected first (nginx: `proxy_request_buffering off`), no time limit below 2 hours for a whole request and none below 2 minutes for an answer. the app gives up after 2 minutes without progress
 - never cache `/v1`
 
-then put its address into `trusted_proxies: ["..."]` under `aime_host` in the `host_vars` of the server, the way caddy sees it: `remote_ip` in `docker logs aime-caddy-1`. without it the login limit counts everybody behind the proxy as one person. only the proxy itself belongs in there and never a whole network, since caddy believes these hosts whatever address they say.
+then put its address into `trusted_proxies: ["..."]` under `aime_host` in the `host_vars` of the server, the way caddy sees it: `remote_ip` in `docker logs aime-caddy-1`. without it the login limit and the one for new accounts count everybody behind the proxy as one person, so all users together can only make 20 accounts a day. only the proxy itself belongs in there, a whole network is refused, since caddy believes these hosts whatever address they say.
 
 two more things need the https address: release builds of the app (`AIME_API_URL=https://...` when building, see `deployables/frontend/.env.example`) and passkeys, which also belong to that domain for good (`aime.passkey`, see below).
 
@@ -69,7 +69,7 @@ nothing of this leaves the server yet: the dumps and the volume `aime_backup-dat
 the auth conists of two main parts, both of which are pq. passkeys are an extra way to log in and are not, see below.
 #### master backup key
 this is a on device generated 128bit key used for encrypting your backups. this is never send in any way to the server.
-you can transfer it to other devices via a qr code, 12 words or via your icloud keychain. if possible its encryptet in storage via biometrics.
+you can transfer it to other devices via 12 words or a qr code with these words. it is stored in the keyring of your system. icloud keychain and biometrics are not built yet.
 
 an account can store 5 GB, all its backups together (`aime.backup.account_cap_gb`, or `BACKUP_ACCOUNT_CAP_GB` for the backend, 0 = no limit), no matter how many credits it has. the app never deletes a backup on its own: when there is no space left it says so, and the user picks an old one to delete. accounts that are above the limit keep everything, they only cannot upload.
 #### devices sessions and enrollment
@@ -94,3 +94,5 @@ new accounts start with 250 credits (`aime.billing.start_credits`, or `START_CRE
 - embedding costs 0.02 credits per 1000 tokens and a mail has at most 512 tokens, so 20000 mails cost at most 20000 * 512 / 1000 * 0.02 = 205 credits
 - the other 45 credits are for 4400 new mails of full length. a search is only the few words of the query, 1000 of them cost less than 1 credit
 - when the server changes its embedding model all mail is indexed again, and costs the same again
+
+nobody checks whether an email address is real, so one person can make many accounts and gets the credits each time. to keep that small one address (an ipv6 /64) can make 20 accounts a day (`aime.billing.signups_per_day`, or `SIGNUPS_PER_DAY` for the backend, 0 = no limit). the backend counts in memory, a restart starts over.

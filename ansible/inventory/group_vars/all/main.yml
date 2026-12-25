@@ -23,6 +23,7 @@ aime_defaults:
   billing:
     enforce: true # false: no credits are no reason to refuse anybody, usage is booked all the same
     start_credits: 250 # for a new account, how it was calculated is in the readme
+    signups_per_day: 20 # new accounts from one address, each one gets the start credits. 0 = no limit
   backup:
     max_mb: 5000 # per file, also the caddy body cap for /v1/backups
     account_cap_gb: 5 # one account, all its backups together. 0 = no limit

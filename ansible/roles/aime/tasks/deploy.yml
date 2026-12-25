@@ -23,12 +23,15 @@
       - aime.trusted_proxies is not mapping
       # caddy does not start with a name, and private_ranges would trust everybody in the tunnel
       - aime.trusted_proxies | reject('ansible.utils.ip') | list | length == 0
+      # everybody in a network could claim any address
+      - aime.trusted_proxies | select('search', '/') | list | length == 0
       - aime.billing.enforce | string | lower in ['true', 'false']
       - aime.billing.start_credits | string is match('^[0-9]{1,7}$')
       - aime.billing.start_credits | int <= 1000000
+      - aime.billing.signups_per_day | string is match('^[0-9]{1,6}$')
     fail_msg: >-
-      aime.trusted_proxies has to be a list of ip addresses, aime.billing.enforce true or false
-      and aime.billing.start_credits a number from 0 to 1000000
+      aime.trusted_proxies has to be a list of ip addresses without networks, aime.billing.enforce true or false,
+      aime.billing.start_credits a number from 0 to 1000000 and aime.billing.signups_per_day one from 0 to 999999
 
 - name: Ensure app directory exists
   ansible.builtin.file:
@@ -112,6 +115,7 @@
   loop:
     - deploy/caddy/Caddyfile
     - deploy/prometheus/prometheus.yml
+    - deploy/prometheus/alerts.yml
     - deploy/grafana/provisioning/datasources/datasource.yml
     - deploy/db-dump/dump.sh
   register: aime_config_files

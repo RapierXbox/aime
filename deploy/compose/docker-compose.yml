@@ -79,6 +79,7 @@ services:
       EMBED_POOLING: ${EMBED_POOLING:-mean}
       BILLING_ENFORCE: ${BILLING_ENFORCE:-true}
       START_CREDITS: ${START_CREDITS:-0}
+      SIGNUPS_PER_DAY: ${SIGNUPS_PER_DAY:-0}
       TRUST_PROXY: "true" # only reachable through caddy
       BACKUP_DIR: /backups
       MAX_BACKUP_MB: ${MAX_BACKUP_MB:-5000}
@@ -131,6 +132,7 @@ services:
     security_opt: [no-new-privileges:true]
     volumes:
       - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
     expose:
       - "9090" # internal only

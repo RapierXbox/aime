@@ -215,6 +215,39 @@ func TestLimitsAreCheckedBeforeTheUpload(t *testing.T) {
 	}
 }
 
+func TestRunningUploadsCountForTheServerCap(t *testing.T) {
+	a := newTestAPI(t, func(c *config.Config) { c.BackupTotalCapGB, c.MaxBackupMB = 1, 5000 })
+	first, second := a.signUp(), a.signUp()
+
+	running := a.rawUpload(first, 700<<20)
+	defer func() { _ = running.Close() }()
+	for deadline := time.Now().Add(5 * time.Second); len(a.uploadSem) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload did not start")
+		}
+	}
+	refused := a.rawUpload(second, 700<<20)
+	defer func() { _ = refused.Close() }()
+	go func() { _, _ = refused.Write(make([]byte, 300<<10)) }()
+	if line := readStatus(t, refused, 5*time.Second); !strings.Contains(line, "507") {
+		t.Errorf("got %q, want 507", line)
+	}
+	a.mustUpload(second, 0) // still fits next to the first one
+
+	// a client that hangs up gives its space back
+	_ = running.Close()
+	for deadline := time.Now().Add(10 * time.Second); len(a.uploadSem) != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload did not end")
+		}
+	}
+	a.uploadMu.Lock()
+	defer a.uploadMu.Unlock()
+	if len(a.uploading) != 0 {
+		t.Errorf("still counted: %v", a.uploading)
+	}
+}
+
 func TestTheDeclaredLengthIsAllThereIs(t *testing.T) {
 	a := newTestAPI(t, func(c *config.Config) { c.BackupAccountGB = 1 })
 	d := a.signUp()
