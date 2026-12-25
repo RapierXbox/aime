@@ -25,7 +25,7 @@ var quota = store.Quota{MaxVersions: 10, FreeBytes: 1 << 40}
 
 func newAccount(t *testing.T, st *store.Store, email string) int64 {
 	t.Helper()
-	id, err := st.CreateAccount(context.Background(), email, []byte("hash"), []byte("salt"))
+	id, err := st.CreateAccount(context.Background(), email, []byte("hash"), []byte("salt"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,49 @@ func usage(t *testing.T, db *pgxpool.Pool, account int64) (events int, cost, bal
 		t.Fatal(err)
 	}
 	return events, cost, balance
+}
+
+func TestStartCreditsAreAnEntryOfTheirOwn(t *testing.T) {
+	st, db := testdb.Open(t)
+	ctx := context.Background()
+	id, err := st.CreateAccount(ctx, "a@example.com", []byte("hash"), []byte("salt"), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events, cost, balance := usage(t, db, id); events != 1 || cost != -1000 || balance != 1000 {
+		t.Errorf("%d events, cost %d, balance %d; want 1, -1000, 1000", events, cost, balance)
+	}
+	if _, err := st.CreateAccount(ctx, "a@example.com", []byte("hash"), []byte("salt"), 1000); !errors.Is(err, store.ErrEmailTaken) {
+		t.Errorf("got %v, want ErrEmailTaken", err)
+	}
+
+	if _, err := st.Charge(ctx, id, store.UsageEvent{Kind: "embed", Unit: "tokens", Quantity: 5, CostMicrocredits: 100}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.CreateBackup(ctx, id, quota, perMBHour{}, store.NewBackup{StoragePath: "1/a", SizeBytes: 100 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SettleStorage(ctx, id, perMBHour{}, b.CreatedAt.Add(20*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	_, cost, balance := usage(t, db, id)
+	if balance != -cost || balance >= 0 {
+		t.Errorf("the balance is %d and the events add up to %d", balance, -cost)
+	}
+
+	// they are not a usage
+	rows, err := st.UsageSummary(ctx, id, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Kind != "embed" || rows[1].Kind != "storage" || rows[0].CostMicrocredits+rows[1].CostMicrocredits != cost+1000 {
+		t.Errorf("unexpected usage: %+v", rows)
+	}
+
+	if events, _, balance := usage(t, db, newAccount(t, st, "b@example.com")); events != 0 || balance != 0 {
+		t.Errorf("without start credits: %d events, balance %d", events, balance)
+	}
 }
 
 func TestParallelChargesAddUp(t *testing.T) {

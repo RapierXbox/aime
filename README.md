@@ -41,6 +41,17 @@ needed in the github settings under actions:
 the server needs a 64 bit debian or ubuntu, ssh for the user deploy and sudo without password.
 `task deploy:int` does the same from your machine. it uses your ssh config for the host slowpi and your vault password in `ansible/.vault-pass`, and checks the host key against your own known_hosts.
 
+#### https
+the stack itself has no https. caddy answers plain http on the wireguard ip, and the way of a request is: client, https proxy (not in this repo), caddy, backend. what that proxy has to do:
+- end https and pass everything on to `http://<wireguard ip>:80`, with all headers. `.github/scripts/proxy/nginx.conf` is an example that ci runs
+- add the address of the client to `X-Forwarded-For` (nginx: `$proxy_add_x_forwarded_for`) or replace the header with it. never pass on only what the client sent. `X-Forwarded-Proto` should be set too, nothing reads it yet
+- let backups through: bodies up to 5000 MB (`aime.backup.max_mb`), handed on while they come in and not collected first (nginx: `proxy_request_buffering off`), no time limit below 30 minutes for a whole request and none below 2 minutes for an answer. the app gives up after 2 minutes without progress
+- never cache `/v1`
+
+then put its address into `trusted_proxies: ["..."]` under `aime_host` in the `host_vars` of the server, the way caddy sees it: `remote_ip` in `docker logs aime-caddy-1`. without it the login limit counts everybody behind the proxy as one person. only the proxy itself belongs in there and never a whole network, since caddy believes these hosts whatever address they say.
+
+two more things need the https address: release builds of the app (`AIME_API_URL=https://...` when building, see `deployables/frontend/.env.example`) and passkeys, which also belong to that domain for good (`aime.passkey`, see below).
+
 ### Auth
 the auth conists of two main parts, both of which are pq. passkeys are an extra way to log in and are not, see below.
 #### master backup key
@@ -62,3 +73,9 @@ its off until the server has a domain with https and these two are set (`aime.pa
 
 ### Billing
 1 Credit = 1000000 uCredits (microcredits)(uC). all prices are in uC per 1000 input tokens. the charge happens after inferance so the account balance can be negative. then the next call will jsut not work
+
+there is no way to buy credits yet. so the int server does not check the balance (`aime.billing.enforce: false`), everything is booked all the same and a balance below zero has no consequences there.
+new accounts start with 250 credits (`aime.billing.start_credits`, or `START_CREDITS` for the backend, 0 by default). they are booked as an entry of their own in `usage_events`, so a balance is always the sum of its entries. enough to index about 20000 mails and to search for a while:
+- embedding costs 0.02 credits per 1000 tokens and a mail has at most 512 tokens, so 20000 mails cost at most 20000 * 512 / 1000 * 0.02 = 205 credits
+- the other 45 credits are for 4400 new mails of full length. a search is only the few words of the query, 1000 of them cost less than 1 credit
+- when the server changes its embedding model all mail is indexed again, and costs the same again

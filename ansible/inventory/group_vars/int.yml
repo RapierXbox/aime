@@ -2,3 +2,5 @@ aime_group:
   env: int
   repo:
     version: dev
+  billing:
+    enforce: false # nobody can buy credits yet
