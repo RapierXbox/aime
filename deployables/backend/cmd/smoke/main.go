@@ -122,7 +122,11 @@ func main() {
 	must(len(list["backups"].([]any)) == 0, "list after delete: %v", list)
 
 	// version numbers keep climbing after deletes
-	b4 := decode(expectRaw("POST", "/v1/backups", nil, randBytes(10), 201))
+	must(list["next_version"].(float64) == 4, "next_version must count deleted ones: %v", list)
+	expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "3"}, randBytes(10), 409) // taken
+	expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "5"}, randBytes(10), 409) // not yet
+	expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "x"}, randBytes(10), 400)
+	b4 := decode(expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "4"}, randBytes(10), 201))
 	must(b4["version"].(float64) == 4, "version must not be reused: %v", b4)
 	expect("DELETE", fmt.Sprintf("/v1/backups/%d", int64(b4["id"].(float64))), nil, nil, 204)
 
