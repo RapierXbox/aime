@@ -30,7 +30,7 @@ type Server struct {
 	argonSem  chan struct{} // see auth.go withArgon
 	uploadSem chan struct{} // see backup.go acquireUpload
 	uploadMu  sync.Mutex
-	uploading map[int64]struct{}
+	uploading map[int64]int64 // account -> size of what it uploads
 	ready     readyCache
 
 	llm      *llm.Proxy    // nil = off, see chat.go
@@ -42,6 +42,7 @@ type Server struct {
 	limitAuth   *ipLimiter // login + signup (argon2)
 	limitPublic *ipLimiter // other unauthenticated routes
 	limitChat   *ipLimiter // per account id instead
+	limitSignup *ipLimiter // new accounts per day, nil = no limit
 }
 
 func New(cfg *config.Config, st *store.Store, log *slog.Logger, m *metrics.Metrics, enc encode.Encoder, bill billing.Biller, bl *blobs.Dir) *Server {
@@ -56,7 +57,7 @@ func New(cfg *config.Config, st *store.Store, log *slog.Logger, m *metrics.Metri
 		inferSem:    make(chan struct{}, cfg.InferConcurrency),
 		argonSem:    make(chan struct{}, cfg.AuthConcurrency),
 		uploadSem:   make(chan struct{}, cfg.BackupConcurrency),
-		uploading:   make(map[int64]struct{}),
+		uploading:   make(map[int64]int64),
 		limitAuth:   newIPLimiter(rate.Every(3*time.Second), 10), // 20/min sustained, burst 10
 		limitPublic: newIPLimiter(rate.Limit(5), 30),             // 5/s sustained, burst 30
 	}
@@ -65,6 +66,10 @@ func New(cfg *config.Config, st *store.Store, log *slog.Logger, m *metrics.Metri
 		s.chatSem = make(chan struct{}, cfg.LLM.Concurrency)
 		s.chatting = make(map[int64]int)
 		s.limitChat = newIPLimiter(rate.Every(time.Minute/time.Duration(cfg.LLM.AccountPerMinute)), cfg.LLM.AccountPerMinute)
+	}
+	if cfg.SignupsPerDay > 0 {
+		s.limitSignup = newSignupLimiter(cfg.SignupsPerDay)
+		m.RegisterRateLimiter("signup", s.limitSignup.size)
 	}
 	m.RegisterRateLimiter("auth", s.limitAuth.size)
 	m.RegisterRateLimiter("public", s.limitPublic.size)

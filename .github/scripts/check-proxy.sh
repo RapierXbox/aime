@@ -34,7 +34,7 @@ start() {
   compose exec -T alice curl -fsS -o /dev/null --retry 20 --retry-delay 1 --retry-all-errors http://proxy-outside/healthz
 }
 
-# check <what> <at least> <at most> <who> <proxy or caddy> <address in the forged header> <logins>
+# check <what> <at least> <at most> <who> <proxy, broken or caddy> <address in the forged header> <logins>
 # counts the logins in a row that get through to the backend (400, there is no email in them), the others
 # are one too many (429). 10 at once are allowed, then one more every 3 seconds. %i is another number each time
 check() {
@@ -63,6 +63,11 @@ for ip in 4 6; do
   check "alice past the proxy as bob" 0 5 alice caddy "$bob" 10
   check "bob has all of his left" 10 10 bob proxy "" 10
   check "bob past the proxy" 0 5 bob caddy "$fake" 10
+done
+for ip in 4 6; do
+  if ((ip == 4)); then fake=203.0.113.%i; else fake=2001:db8:f:%i::1; fi
+  # counts as the proxy, which has an ipv4 and an ipv6 address
+  check "alice, a made up address each time and a proxy caddy cannot read" 0 25 alice broken "$fake" 30
 done
 
 # the page for passkeys is for the browser, with rules of its own. the link to it has the https address

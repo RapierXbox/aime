@@ -94,6 +94,8 @@ pub enum AimeError {
     BackupRunning,
     #[error("the account has as many backups as it can have")]
     BackupLimit,
+    #[error("the backups of the account take up all the space it has")]
+    AccountFull,
     #[error("another device made a backup at the same time")]
     BackupConflict,
     #[error("the backup does not exist anymore")]
