@@ -67,6 +67,15 @@ const SidebarEmailInbox: React.FC<{
           {composeError}
         </p>
       )}
+      {acc.signed_out && (
+        <button
+          type="button"
+          className="px-2 text-left text-xs text-destructive cursor-pointer underline"
+          onClick={() => useNavigationStore.getState().openSettings("account")}
+        >
+          Signed out, sign in again
+        </button>
+      )}
       <CollapsibleContent>
         <SidebarMenuSub>
           {EMAIL_INBOXES.map((it) => (

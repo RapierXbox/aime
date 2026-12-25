@@ -46,7 +46,7 @@ it("syncs and opens the inbox of a newly added account", async () => {
   show();
   await screen.findByText("Welcome to AiMe");
   vi.mocked(commands.emailListAccounts).mockResolvedValue(
-    ok([{ id: "1", name: "me@example.com" }]),
+    ok([{ id: "1", name: "me@example.com", signed_out: false }]),
   );
   await signIn();
   expect(await screen.findByText("Select an email to view it")).toBeTruthy();

@@ -35,7 +35,10 @@ export default function AddGoogleAccount({
       queryClient.setQueryData(qk.accounts, accounts);
 
       // a new account has no mail yet, so fetch it without being asked
-      const added = accounts.filter((a) => !known?.some((k) => k.id === a.id));
+      // also one that was signed out, its mail stopped syncing then
+      const added = accounts.filter(
+        (a) => !known?.some((k) => k.id === a.id && !k.signed_out),
+      );
       for (const account of added) useSyncStore.getState().sync(account.id);
       const navigation = useNavigationStore.getState();
       if (!navigation.inbox && added[0])
