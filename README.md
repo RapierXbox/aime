@@ -129,6 +129,8 @@ without ansible it is the same as json in `LLM_BACKENDS`, `LLM_MODELS` and `LLM_
 
 `user_profiles` tells anthropic which calls belong to the same account, so it can block one bad user and not our whole key. it is off if you leave it out. every account gets a random id there with its first call, no address and no name, and it is deleted there about 15 minutes after the account.
 - the key has to be allowed to make profiles (developer role or higher). if it is not, the calls work but go out without one, and the log says `chat call goes out without a user profile`
+- if anthropic bans or restricts a profile, the calls of that account answer 403, they are never sent without it
+- a profile that was deleted over there stays stored and the calls answer 502. delete its row in `llm_profiles` and the next call makes a new one
 - the ids belong to the organization of the key. for a key of another one give the backend another name too, or every call fails
 - after copying a database to another server run `DELETE FROM llm_profiles;` in the copy. otherwise accounts deleted there lose their profile here
 - take a backend out only when its deleted accounts are cleaned up, the server cannot delete profiles without its key

@@ -4,7 +4,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/rapierxbox/aime/backend/internal/config"
 	"github.com/rapierxbox/aime/backend/internal/llm/llmtest"
@@ -34,7 +33,7 @@ func (a *testAPI) ask(srv *llmtest.Server, token string) string {
 func (a *testAPI) later() {
 	a.t.Helper()
 	a.exec("UPDATE llm_profiles SET created_at = created_at - interval '11 minutes'")
-	a.profilesFrom = time.Time{}
+	clear(a.profilesFrom)
 }
 
 func TestEveryAccountHasItsOwnProfile(t *testing.T) {
@@ -97,7 +96,7 @@ func TestLostProfileIsFoundAgain(t *testing.T) {
 		}
 	}
 	srv.BreakProfiles(0, false)
-	a.profilesFrom = time.Time{}
+	clear(a.profilesFrom)
 	a.SweepProfiles(t.Context()) // too early, it could still be on its way
 	if got := a.ask(srv, d.token); got != "" || len(srv.ProfileCreates()) != 1 {
 		t.Errorf("went out as %q, tried to create %d", got, len(srv.ProfileCreates()))
@@ -149,6 +148,30 @@ func TestProfileErrorsDoNotStopACall(t *testing.T) {
 		}
 		a.checkChat()
 	}
+}
+
+func TestProfileTheProviderDoesNotServe(t *testing.T) {
+	a, srv := profileAPI(t)
+	banned, gone := a.signUp(), a.signUp()
+	ban, lose := a.ask(srv, banned.token), a.ask(srv, gone.token)
+	srv.Ban(ban)
+	srv.Forget(lose)
+
+	for d, want := range map[string]int{banned.token: 403, gone.token: 502} {
+		for _, stream := range []bool{false, true} {
+			before := len(srv.Calls())
+			a.want(want, "POST", "/v1/chat", d, question("standard", stream))
+			for _, call := range srv.Calls()[before:] { // never again without it
+				if call.Header.Get("Anthropic-User-Profile-Id") == "" {
+					t.Error("went out without a profile")
+				}
+			}
+		}
+	}
+	if n := len(srv.ProfileCreates()); n != 2 {
+		t.Errorf("%d profiles were made", n)
+	}
+	a.checkChat()
 }
 
 func TestDeletedAccountTakesItsProfileAlong(t *testing.T) {

@@ -10,6 +10,12 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
+// what CheckProfile can find
+var (
+	ErrProfileLimited = errors.New("the provider limits this user profile")
+	ErrProfileGone    = errors.New("the provider does not have this user profile")
+)
+
 // Profiles keeps our users apart at a provider. all of them share our key, and without this the provider could
 // only block all of them for what one does. it gets a random reference for each and nothing else
 type Profiles interface {
@@ -17,6 +23,8 @@ type Profiles interface {
 	CreateProfile(ctx context.Context, reference string) (id string, err error)
 	// FindProfiles gives the ids by reference, of those created after since
 	FindProfiles(ctx context.Context, references []string, since time.Time) (map[string]string, error)
+	// CheckProfile says why calls with this profile can fail: ErrProfileLimited, ErrProfileGone or nil
+	CheckProfile(ctx context.Context, id string) error
 	// DeleteProfile is fine with one that is gone already
 	DeleteProfile(ctx context.Context, id string) error
 }
@@ -57,6 +65,22 @@ func (b *anthropicBackend) FindProfiles(ctx context.Context, references []string
 		return nil, clean(ctx, anthropicError(err))
 	}
 	return found, nil
+}
+
+func (b *anthropicBackend) CheckProfile(ctx context.Context, id string) error {
+	profile, err := b.client.UserProfiles.Get(ctx, id, anthropic.UserProfileGetParams{})
+	if err != nil {
+		var api *anthropic.Error
+		if errors.As(err, &api) && api.StatusCode == http.StatusNotFound {
+			return ErrProfileGone
+		}
+		return clean(ctx, anthropicError(err))
+	}
+	switch profile.EnforcementStatus {
+	case anthropic.UserProfileEnforcementStatusRestricted, anthropic.UserProfileEnforcementStatusBanned:
+		return ErrProfileLimited
+	}
+	return nil
 }
 
 func (b *anthropicBackend) DeleteProfile(ctx context.Context, id string) error {

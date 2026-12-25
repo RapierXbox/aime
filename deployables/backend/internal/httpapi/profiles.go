@@ -29,10 +29,30 @@ func (s *Server) chatProfile(ctx context.Context, accountID int64, m *llm.Model)
 	}
 	id, err := s.findOrCreateProfile(ctx, accountID, m)
 	if err != nil {
-		s.Log.Warn("chat call goes out without a user profile", "error", err, "backend", m.Backend)
+		level := s.Log.Warn
+		if errors.Is(err, llm.ErrUnavailable) {
+			level = s.Log.Error // like a key without the role for it, no call gets a profile until that is fixed
+		}
+		level("chat call goes out without a user profile", "error", err, "backend", m.Backend)
 		return ""
 	}
 	return id
+}
+
+// profileProblem looks at the profile of a call that was turned down. the error of the call does not say if
+// the profile is why. the profile stays stored: without it the account would get around what the provider did
+func (s *Server) profileProblem(ctx context.Context, accountID int64, m *llm.Model, profile string, callErr error) error {
+	if profile == "" || !errors.Is(callErr, llm.ErrRejected) && !errors.Is(callErr, llm.ErrUnavailable) {
+		return callErr
+	}
+	ctx, cancel := context.WithTimeout(ctx, profileTimeout)
+	defer cancel()
+	err := m.Profiles.CheckProfile(ctx, profile)
+	if !errors.Is(err, llm.ErrProfileLimited) && !errors.Is(err, llm.ErrProfileGone) {
+		return callErr
+	}
+	s.Log.Error("chat call failed because of its user profile", "error", err, "backend", m.Backend, "account_id", accountID, "profile", profile)
+	return err
 }
 
 func (s *Server) findOrCreateProfile(ctx context.Context, accountID int64, m *llm.Model) (string, error) {
@@ -45,7 +65,7 @@ func (s *Server) findOrCreateProfile(ctx context.Context, accountID int64, m *ll
 	if !errors.Is(err, store.ErrNotFound) {
 		return id, err
 	}
-	if s.profilesPaused() {
+	if s.profilesPaused(m.Backend) {
 		return "", errProfilesPaused
 	}
 	claim, err := s.Store.ClaimLLMProfile(createCtx, accountID, m.Backend)
@@ -62,7 +82,7 @@ func (s *Server) findOrCreateProfile(ctx context.Context, accountID int64, m *ll
 	if err == nil {
 		return id, s.Store.SetLLMProfileID(saveCtx, claim.ID, id)
 	}
-	s.pauseProfiles(err)
+	s.pauseProfiles(m.Backend, err)
 	// turned down, so there is none and a later call may try again. after everything else there could be one,
 	// SweepProfiles has a look
 	var e *llm.Error
@@ -72,13 +92,13 @@ func (s *Server) findOrCreateProfile(ctx context.Context, accountID int64, m *ll
 	return "", err
 }
 
-func (s *Server) profilesPaused() bool {
+func (s *Server) profilesPaused(backend string) bool {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
-	return time.Now().Before(s.profilesFrom)
+	return time.Now().Before(s.profilesFrom[backend])
 }
 
-func (s *Server) pauseProfiles(err error) {
+func (s *Server) pauseProfiles(backend string, err error) {
 	pause := profilePause
 	var e *llm.Error
 	if errors.As(err, &e) {
@@ -86,7 +106,7 @@ func (s *Server) pauseProfiles(err error) {
 	}
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
-	s.profilesFrom = time.Now().Add(pause)
+	s.profilesFrom[backend] = time.Now().Add(pause)
 }
 
 // SweepProfiles deletes the profiles of deleted accounts and finds out how creations ended that got lost

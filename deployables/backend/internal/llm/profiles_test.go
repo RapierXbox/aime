@@ -53,6 +53,17 @@ func TestProfiles(t *testing.T) {
 		t.Errorf("a call without a profile has the header %q", got)
 	}
 
+	if err := profiles.CheckProfile(t.Context(), id); err != nil {
+		t.Error(err)
+	}
+	srv.Ban(id)
+	if err := profiles.CheckProfile(t.Context(), id); !errors.Is(err, ErrProfileLimited) {
+		t.Errorf("banned gives %v", err)
+	}
+	if err := profiles.CheckProfile(t.Context(), "uprof_9"); !errors.Is(err, ErrProfileGone) {
+		t.Errorf("unknown gives %v", err)
+	}
+
 	for range 2 { // the second time it is gone already
 		if err := profiles.DeleteProfile(t.Context(), id); err != nil {
 			t.Error(err)

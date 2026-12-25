@@ -1,6 +1,7 @@
 package llmtest
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 type Profile struct {
 	ID, Reference string
 	CreatedAt     time.Time
+	Status        string // enforcement_status, empty = unrestricted
 }
 
 type profileBook struct {
@@ -46,6 +48,24 @@ func (s *Server) BreakProfiles(status int, lost bool) {
 	s.profiles.status, s.profiles.lost = status, lost
 }
 
+// Ban is what the provider does to one of them
+func (s *Server) Ban(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.profiles.list {
+		if s.profiles.list[i].ID == id {
+			s.profiles.list[i].Status = "banned"
+		}
+	}
+}
+
+// Forget deletes one behind the back of our server
+func (s *Server) Forget(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.profiles.list = slices.DeleteFunc(s.profiles.list, func(p Profile) bool { return p.ID == id })
+}
+
 // AddProfile makes one behind the back of our server
 func (s *Server) AddProfile(reference string, created time.Time) string {
 	s.mu.Lock()
@@ -61,10 +81,11 @@ func (b *profileBook) add(reference string, created time.Time) Profile {
 }
 
 func (p Profile) json() obj {
+	status := cmp.Or(p.Status, "unrestricted")
 	return obj{
 		"type": "user_profile", "id": p.ID, "name": nil, "access_type": "application", "metadata": obj{}, "programs": obj{"cyber": nil},
 		"external_user_details": obj{"reference_id": p.Reference, "onboarded_at": nil, "account_status": nil, "entity_type": nil, "country": nil, "name_hash": nil, "email_hash": nil},
-		"enforcement_status":    "unrestricted", "enforcement_actions": []any{}, "created_at": p.CreatedAt, "updated_at": p.CreatedAt,
+		"enforcement_status":    status, "enforcement_actions": []any{}, "created_at": p.CreatedAt, "updated_at": p.CreatedAt,
 	}
 }
 
@@ -88,6 +109,9 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request, call Call) bool
 		if sent && find(id[0]) < 0 {
 			return fail(400)
 		}
+		if sent && b.list[find(id[0])].Status == "banned" {
+			return fail(403)
+		}
 		return false
 	}
 	if r.Method == http.MethodPost {
@@ -106,7 +130,16 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request, call Call) bool
 		}
 		_ = json.Unmarshal([]byte(call.Raw), &body)
 		out = b.add(body.Details.Reference, time.Now()).json()
-	case http.MethodGet: // newest first, two on a page
+	case http.MethodGet:
+		if id := strings.TrimPrefix(rest, "/"); id != "" { // one of them
+			i := find(id)
+			if i < 0 {
+				return fail(404)
+			}
+			out = b.list[i].json()
+			break
+		}
+		// newest first, two on a page
 		from, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		page := []obj{}
 		for i := len(b.list) - 1 - from; i >= 0 && len(page) < 2; i-- {

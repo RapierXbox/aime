@@ -178,7 +178,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil && !res.Started {
 		s.releaseHold(ctx, accountID, hold)
-		s.failChat(answer, err, nil)
+		s.failChat(answer, s.profileProblem(ctx, accountID, model, req.Profile, err), nil)
 		return
 	}
 	usage := s.settleHold(ctx, accountID, hold, worst, model, req, res)
@@ -363,6 +363,10 @@ func (s *Server) failChat(answer *chatWriter, err error, usage *chatUsage) {
 			wait = e.RetryAfter
 		}
 		retryAfter(answer.w, wait)
+	case errors.Is(err, llm.ErrProfileLimited):
+		status, res.Error = http.StatusForbidden, "the model provider limits this account"
+	case errors.Is(err, llm.ErrProfileGone):
+		status, res.Error = http.StatusBadGateway, "the model is not available for this account"
 	case errors.Is(err, llm.ErrRejected):
 		status, res.Error = http.StatusBadRequest, "the model did not accept the request, it may be too long"
 	case errors.Is(err, llm.ErrUnavailable):
