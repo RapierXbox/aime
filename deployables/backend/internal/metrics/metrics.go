@@ -28,6 +28,11 @@ type Metrics struct {
 	inferTokens    *prometheus.CounterVec   // kind
 	inferBatch     *prometheus.HistogramVec // kind
 
+	// chat calls that go to a language model
+	llmDuration *prometheus.HistogramVec // model, outcome
+	llmTokens   *prometheus.CounterVec   // model, type
+	llmInflight prometheus.Gauge
+
 	// billing
 	billingCharged  *prometheus.CounterVec // kind
 	billingRejected *prometheus.CounterVec // kind
@@ -54,6 +59,7 @@ var (
 	bytesBuckets = prometheus.ExponentialBuckets(256, 4, 12) // 256B .. 1GiB
 	batchBuckets = []float64{1, 2, 4, 8, 16, 32, 64}
 	inferBuckets = []float64{.01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30}
+	llmBuckets   = []float64{.5, 1, 2.5, 5, 10, 20, 40, 80, 160, 320, 640}
 )
 
 func New() *Metrics {
@@ -79,6 +85,10 @@ func New() *Metrics {
 	m.inferInflight = gauge("infer", "inflight", "model calls running right now")
 	m.inferTokens = counter("infer", "tokens_total", "input tokens processed", "kind")
 	m.inferBatch = hist("infer", "batch_size", "texts per request", batchBuckets, "kind")
+
+	m.llmDuration = hist("llm", "duration_seconds", "wall time of one chat call until the whole answer was there", llmBuckets, "model", "outcome")
+	m.llmTokens = counter("llm", "tokens_total", "tokens booked, to compare with the bill of the backend", "model", "type")
+	m.llmInflight = gauge("llm", "inflight", "chat calls running right now")
 
 	m.billingCharged = counter("billing", "charged_microcredits_total", "microcredits booked", "kind")
 	m.billingRejected = counter("billing", "rejected_total", "requests refused with 402", "kind")
@@ -109,6 +119,7 @@ func New() *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.httpDuration, m.httpInflight, m.httpReqBytes, m.httpResBytes, m.rateLimited,
 		m.inferDuration, m.inferQueueWait, m.inferInflight, m.inferTokens, m.inferBatch,
+		m.llmDuration, m.llmTokens, m.llmInflight,
 		m.billingCharged, m.billingRejected, m.billingFailed,
 		m.authEvents, m.janitorPurged, m.jobLastSuccess, m.storageBillAccounts, m.storageBillCredits,
 		m.backupOps, m.backupBytes, m.backupSweptFiles, m.backupSweptBytes,
@@ -151,6 +162,22 @@ func (m *Metrics) InferInflight(delta int) { m.inferInflight.Add(float64(delta))
 func (m *Metrics) ObserveBatch(kind string, texts, tokens int) {
 	m.inferBatch.WithLabelValues(kind).Observe(float64(texts))
 	m.inferTokens.WithLabelValues(kind).Add(float64(tokens))
+}
+
+// --- chat calls ---
+
+// model is our own name from the settings. outcome: ok | busy | rejected | unavailable | failed | timeout
+func (m *Metrics) ObserveLLM(model, outcome string, d time.Duration) {
+	m.llmDuration.WithLabelValues(model, outcome).Observe(d.Seconds())
+}
+
+func (m *Metrics) LLMInflight(delta int) { m.llmInflight.Add(float64(delta)) }
+
+func (m *Metrics) AddLLMTokens(model string, input, output, cacheRead, cacheWrite int64) {
+	m.llmTokens.WithLabelValues(model, "input").Add(float64(input))
+	m.llmTokens.WithLabelValues(model, "output").Add(float64(output))
+	m.llmTokens.WithLabelValues(model, "cache_read").Add(float64(cacheRead))
+	m.llmTokens.WithLabelValues(model, "cache_write").Add(float64(cacheWrite))
 }
 
 // --- billing ---
