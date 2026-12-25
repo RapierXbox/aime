@@ -87,11 +87,31 @@ export const commands = {
 	searchResume: () => typedError<null, AimeError>(__TAURI_INVOKE("search_resume")),
 	/**  the mails of all accounts that fit best, best first */
 	searchMail: (query: string) => typedError<SearchHit[], AimeError>(__TAURI_INVOKE("search_mail", { query })),
+	/**  what is known on this device, does not need the server */
+	backupStatus: () => typedError<BackupStatus, AimeError>(__TAURI_INVOKE("backup_status")),
+	/**  a new key to write down, it is not used before `backup_keep_new_key` */
+	backupNewKey: () => typedError<NewBackupKey, AimeError>(__TAURI_INVOKE("backup_new_key")),
+	/**  turns the backup on with the key that was shown last */
+	backupKeepNewKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_keep_new_key")),
+	/**  turns the backup on with the words of a key from another device */
+	backupEnterKey: (words: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_enter_key", { words })),
+	/**  turns the backup off, without the words nobody can open the backups after that */
+	backupForgetKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_key")),
+	backupList: () => typedError<BackupList, AimeError>(__TAURI_INVOKE("backup_list")),
+	/**  returns when it is uploaded, see `BackupActivity` for the progress */
+	backupCreate: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_create")),
+	/**  downloads and checks a backup, the mail on this device is not touched */
+	backupRestore: (id: BackupId) => typedError<null, AimeError>(__TAURI_INVOKE("backup_restore", { id })),
+	backupDelete: (id: BackupId) => typedError<null, AimeError>(__TAURI_INVOKE("backup_delete", { id })),
+	/**  Restarts the app with this copy of the database. The current one becomes a copy too. */
+	backupUseCopy: (name: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_use_copy", { name })),
+	backupDeleteCopy: (name: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_delete_copy", { name })),
 };
 
 /** Events */
 export const events = {
 	aimeAuth: makeEvent<AimeAuth>("aime-auth"),
+	backupActivity: makeEvent<BackupActivity>("backup-activity"),
 	invalidateEvent: makeEvent<InvalidateEvent>("invalidate-event"),
 	searchIndex: makeEvent<SearchIndex>("search-index"),
 };
@@ -123,7 +143,7 @@ export type AimeDevice = {
 
 export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "PasskeyRefused" } | { kind: "Browser" } | { kind: "BrowserTimeout" } | { kind: "Cancelled" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
 /**  the server found the input invalid and says why */
-{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "Database" };
+{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "Database" } | { kind: "Disk" } | { kind: "BackupKeyMissing" } | { kind: "BackupKeyExists" } | { kind: "InvalidBackupKey" } | { kind: "WrongBackupKey" } | { kind: "BackupRunning" } | { kind: "BackupLimit" } | { kind: "BackupConflict" } | { kind: "BackupGone" } | { kind: "BackupTooBig" } | { kind: "ServerFull" } | { kind: "BackupDamaged" } | { kind: "BackupTooNew" };
 
 export type AimePasskey = {
 	id: number,
@@ -156,9 +176,51 @@ export type AimeUsageTotal = {
 
 export type AppError = "DraftNotFound" | "DraftRevisionConflict" | "DraftLocked" | "InvalidRecipients" | "InvalidReplyHeaders" | "EmailAuthorizationRequired" | "EmailProviderRejected" | "EmailNetworkError" | "EmailOutcomeUnknown" | "MissingDbPath" | "GmailResponseIncomplete" | "OAuth" | ({ HttpErr: number }) & { GmailApiErr?: never; GmailErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | ({ Sqlx: SqlxError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Tauri?: never } | ({ Io: IoError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Serde?: never; Sqlx?: never; Tauri?: never } | "UrlParseError" | "KeyringSaveError" | "KeyringLoadError" | "AccountTypeMismatch" | "GmailMissingLabels" | ({ Serde: SerdeError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Sqlx?: never; Tauri?: never } | ({ Tauri: TauriError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never } | "AccountNotFound" | ({ GmailErr: GmailError }) & { GmailApiErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | ({ GmailApiErr: GmailApiError }) & { GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | "ParseAccountID" | "ParseSyncCursor" | "InvalidEmailBody";
 
+export type Backup = {
+	id: number,
+	/**  unix seconds */
+	created_at: number,
+	size_bytes: number,
+	/**  null if it can be restored on this device */
+	problem: BackupProblem | null,
+};
+
+/**  What runs right now, also sent as an event whenever it changes */
+export type BackupActivity = { kind: "Idle" } | { kind: "Running"; step: BackupStep; percent: number } | 
+/**  the last backup or restore did not work, everything is as it was before */
+{ kind: "Failed"; error: AimeError };
+
+/**  Newtype because specta only exports an i64 when told how */
+export type BackupId = number;
+
+export type BackupList = {
+	/**  newest first */
+	backups: Backup[],
+	storage_used_bytes: number,
+};
+
+export type BackupProblem = "NoKey" | "OtherKey" | 
+/**  made by a newer version of the app */
+"TooNew";
+
+export type BackupStatus = {
+	/**  this device has a key */
+	enabled: boolean,
+	activity: BackupActivity,
+	copies: LocalCopy[],
+};
+
+export type BackupStep = "Copying" | "Encrypting" | "Uploading" | "Downloading" | "Decrypting" | "Checking";
+
 export type ComposeMode = "New" | "Reply" | "ReplyAll" | "Forward";
 
 export type ConflictChoice = "UseGmail" | "KeepLocalAsCopy";
+
+export type CopyKind = 
+/**  a backup from the server, downloaded and checked */
+"Downloaded" | 
+/**  was in use on this device until another one took its place */
+"Replaced";
 
 /**  Newtype because specta only exports an i64 when told how */
 export type DeviceId = number;
@@ -234,6 +296,14 @@ export type ListMessages = {
 	next_page_param: number | null,
 };
 
+export type LocalCopy = {
+	name: string,
+	kind: CopyKind,
+	/**  unix seconds, the mail is as old as this */
+	created_at: number,
+	size_bytes: number,
+};
+
 export type LogOutResult = {
 	/**  false if the server could not be reached, the device is then still listed on the account */
 	device_removed: boolean,
@@ -278,6 +348,12 @@ export type MessageContents = {
 };
 
 export type MissingField = "ThreadId" | "SyncCursor" | "LabelIds" | "InternalDate" | "SizeEstimate" | "DateHeader" | "FromAddr" | "ToAddrs" | "CcAddrs" | "InReplyTo" | "MsgReferences" | "Subject" | "Snippet" | "MsgId" | "Payload" | "Headers" | "InLabel";
+
+export type NewBackupKey = {
+	words: string[],
+	/**  the words as a qr code, an svg image */
+	qr_code: string,
+};
 
 export type PasskeyId = number;
 

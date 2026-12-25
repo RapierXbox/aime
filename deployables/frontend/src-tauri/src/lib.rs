@@ -19,6 +19,7 @@ use thiserror::Error;
 use specta_typescript::Typescript;
 
 mod aime;
+mod backup;
 mod email;
 pub mod error;
 mod loopback;
@@ -111,12 +112,24 @@ fn command_builder() -> Builder<tauri::Wry> {
             search::search_index,
             search::search_set_enabled,
             search::search_resume,
-            search::search_mail
+            search::search_mail,
+            backup::backup_status,
+            backup::backup_new_key,
+            backup::backup_keep_new_key,
+            backup::backup_enter_key,
+            backup::backup_forget_key,
+            backup::backup_list,
+            backup::backup_create,
+            backup::backup_restore,
+            backup::backup_delete,
+            backup::backup_use_copy,
+            backup::backup_delete_copy
         ])
         .events(collect_events![
             InvalidateEvent,
             aime::AimeAuth,
-            search::SearchIndex
+            search::SearchIndex,
+            backup::BackupActivity
         ])
 }
 
@@ -144,6 +157,8 @@ pub fn run() {
 }
 
 pub type DbPool = sqlx::sqlite::SqlitePool;
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // add level filter info  for debug builds
@@ -174,6 +189,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let path_str = sqlx_dir.to_str().ok_or(AppError::MissingDbPath)?;
     debug!("db_path={path_str:?}");
 
+    // changes to another copy of the database if a restore was confirmed before the restart
+    let backup_dir = sqlx_dir.with_file_name("backup");
+    let restored = async_runtime::block_on(backup::files::change_database(&sqlx_dir, &backup_dir));
+
     // connect_lazy needs an async context
     let pres: Result<_, AppError> = async_runtime::block_on(async {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -188,7 +207,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .optimize_on_close(true, None),
             );
 
-        sqlx::migrate!().run(&pool).await.map_err(|e| {
+        MIGRATOR.run(&pool).await.map_err(|e| {
             error!("Failed to run migrations: {e:?}");
             SqlxError::Other
         })?;
@@ -205,6 +224,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     aime::setup(app);
     search::setup(app);
+    backup::setup(app, backup_dir, restored.err());
 
     Ok(())
 }

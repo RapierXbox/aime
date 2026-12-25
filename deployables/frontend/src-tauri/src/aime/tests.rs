@@ -9,6 +9,7 @@ use std::{
 };
 
 use axum::{
+    body::{Body, Bytes},
     extract::{Path, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
@@ -22,11 +23,14 @@ use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
 use serde_json::{json, Value};
 
 use super::{
-    client::{AimeClient, DeviceStore},
+    client::{AimeClient, SecretStore},
     device_key::{DeviceKey, CHALLENGE_CONTEXT},
     AimeAuth, AimeError, LoginMethod,
 };
-use crate::AppError;
+use crate::{
+    backup::{tests::TestDir, NewBackup},
+    AppError,
+};
 
 const EMAIL: &str = "test@example.com";
 const PASSWORD: &str = "correct horse battery staple";
@@ -37,7 +41,7 @@ struct MemoryStore {
     broken: bool,
 }
 
-impl DeviceStore for MemoryStore {
+impl SecretStore for MemoryStore {
     fn load(&self) -> Result<Option<String>, AppError> {
         Ok(self.device.lock().unwrap().clone())
     }
@@ -75,6 +79,10 @@ struct Backend {
     passkeys_off: bool,
     /// answers the next request with this instead
     fail_next: Option<(StatusCode, Option<&'static str>)>,
+    /// headers and body
+    backups: Vec<(HeaderMap, Bytes)>,
+    /// answers every upload with this instead
+    refuse_uploads: Option<(StatusCode, &'static str)>,
 }
 
 type Shared = Arc<Mutex<Backend>>;
@@ -360,6 +368,68 @@ fn router(backend: Shared) -> Router {
                     Ok(Json(json!({ "model": "minilm", "results": results })).into_response())
                 },
             ),
+        )
+        .route(
+            "/v1/backups",
+            post(
+                async |State(b): State<Shared>, headers: HeaderMap, body: Bytes| -> Answer {
+                    let mut b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    if let Some((code, message)) = b.refuse_uploads {
+                        return Err(error(code, message));
+                    }
+                    b.backups.push((headers, body));
+                    Ok(StatusCode::CREATED.into_response())
+                },
+            )
+            .get(
+                async |State(b): State<Shared>, headers: HeaderMap| -> Answer {
+                    let b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    let backups: Vec<Value> = b
+                        .backups
+                        .iter()
+                        .enumerate()
+                        .map(|(id, (headers, body))| {
+                            let meta = headers["x-backup-meta"].as_bytes();
+                            json!({ "id": id, "version": id + 1, "kind": "full",
+                                "size_bytes": body.len(), "checksum": "",
+                                "meta": serde_json::from_slice::<Value>(meta).unwrap(),
+                                "created_at": "2026-01-02T03:04:05.678901Z" })
+                        })
+                        .collect();
+                    let body = json!({ "next_version": backups.len() + 1,
+                        "storage_used_bytes": 5, "backups": backups });
+                    Ok(Json(body).into_response())
+                },
+            ),
+        )
+        .route(
+            "/v1/backups/{id}",
+            get(
+                async |State(b): State<Shared>,
+                       headers: HeaderMap,
+                       Path(id): Path<usize>|
+                       -> Answer {
+                    let b = b.lock().unwrap();
+                    b.session_device(&headers)?;
+                    let backup = b.backups.get(id);
+                    let (headers, body) =
+                        backup.ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown backup"))?;
+                    if headers["x-backup-meta"] != r#"{"cut":true}"# {
+                        return Ok(body.clone().into_response());
+                    }
+                    let half = body.slice(..body.len() / 2);
+                    let parts = [Ok(half), Err(std::io::Error::other("connection lost"))];
+                    let length = [(header::CONTENT_LENGTH, body.len())];
+                    let parts = Body::from_stream(futures::stream::iter(parts));
+                    Ok((length, parts).into_response())
+                },
+            )
+            .delete(async |State(b): State<Shared>, headers: HeaderMap| -> Answer {
+                b.lock().unwrap().session_device(&headers)?;
+                Err(error(StatusCode::NOT_FOUND, "unknown backup"))
+            }),
         )
         .merge(passkey_router())
         .layer(middleware::from_fn_with_state(backend.clone(), fail_next))
@@ -975,6 +1045,105 @@ async fn passkeys_are_added_renamed_and_deleted() {
         .await
         .unwrap();
     assert!(client.passkeys().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn backups_are_sent_and_fetched_as_they_are() {
+    let server = Server::start().await;
+    let client = client(&server.url, &MemoryStore::default());
+    client.log_in(password_login(), "laptop").await.unwrap();
+    // the upload has to renew the session, and then send the file from the start again
+    server.backend.lock().unwrap().sessions.clear();
+
+    let dir = TestDir::new();
+    let blob: Vec<u8> = (0..1_000_000).map(|i| (i / 256 + i) as u8).collect();
+    let mut backup = NewBackup {
+        file: dir.0.join("blob"),
+        version: 1,
+        meta: r#"{"nonce":"abc"}"#.to_owned(),
+        checksum: "0123".to_owned(),
+    };
+    std::fs::write(&backup.file, &blob).unwrap();
+    let seen = Mutex::new(Vec::new());
+    let progress = |done| seen.lock().unwrap().push(done);
+    client.upload_backup(&backup, &progress).await.unwrap();
+    assert_eq!(seen.lock().unwrap().last(), Some(&1_000_000));
+    {
+        let backend = server.backend.lock().unwrap();
+        let (headers, body) = &backend.backups[0];
+        assert!(*body == blob);
+        assert_eq!(headers["content-length"], "1000000");
+        assert_eq!(headers["x-backup-version"], "1");
+        assert_eq!(headers["x-backup-meta"], "{\"nonce\":\"abc\"}");
+        assert_eq!(headers["x-backup-checksum"], "0123");
+    }
+
+    backup.meta = r#"{"cut":true}"#.to_owned();
+    client.upload_backup(&backup, &|_| {}).await.unwrap();
+    let list = client.backups().await.unwrap();
+    assert_eq!((list.backups.len(), list.next_version), (2, 3));
+    assert_eq!(list.backups[0].meta, json!({ "nonce": "abc" }));
+
+    let to = dir.0.join("downloaded");
+    let seen = Mutex::new(0);
+    let progress = |done| *seen.lock().unwrap() = done;
+    client.download_backup(0, &to, &progress).await.unwrap();
+    assert!(std::fs::read(&to).unwrap() == blob);
+    assert_eq!(*seen.lock().unwrap(), 1_000_000);
+
+    let cut_off = client.download_backup(1, &to, &|_| {}).await;
+    assert_eq!(cut_off, Err(AimeError::Unreachable));
+    let unknown = client.download_backup(5, &to, &|_| {}).await;
+    assert_eq!(unknown, Err(AimeError::BackupGone));
+    // gone already is as good as deleted
+    assert_eq!(client.delete_backup(5).await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_refused_upload_says_why() {
+    let server = Server::start().await;
+    let client = client(&server.url, &MemoryStore::default());
+    client.log_in(password_login(), "laptop").await.unwrap();
+    let dir = TestDir::new();
+    let backup = NewBackup {
+        file: dir.0.join("blob"),
+        version: 1,
+        meta: "{}".to_owned(),
+        checksum: String::new(),
+    };
+    let missing = client.upload_backup(&backup, &|_| {}).await;
+    assert_eq!(missing, Err(AimeError::Disk));
+
+    std::fs::write(&backup.file, "blob").unwrap();
+    for (code, message, error) in [
+        (402, "insufficient credits", AimeError::OutOfCredits),
+        (
+            409,
+            "backup limit reached, delete one first",
+            AimeError::BackupLimit,
+        ),
+        (
+            409,
+            "version is not the next one, list again",
+            AimeError::BackupConflict,
+        ),
+        (411, "", AimeError::Server { status: 411 }),
+        (413, "backup too large, max 5 MB", AimeError::BackupTooBig),
+        (
+            429,
+            "an upload is already running",
+            AimeError::RateLimited {
+                retry_after_secs: 10,
+            },
+        ),
+        (507, "server storage is full", AimeError::ServerFull),
+    ] {
+        let code = StatusCode::from_u16(code).unwrap();
+        server.backend.lock().unwrap().refuse_uploads = Some((code, message));
+        let refused = client.upload_backup(&backup, &|_| {}).await;
+        assert_eq!(refused, Err(error));
+    }
+    server.task.abort();
 }
 
 #[tokio::test]
