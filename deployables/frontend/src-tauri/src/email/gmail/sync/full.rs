@@ -88,9 +88,16 @@ impl GmailClient {
         // list the first 500 messages
         let res = self.list_messages_page(None, None, &progress).await?;
 
-        let Some(messages) = &res.messages else {
-            error!("messages_list returned no messages field {res:#?}");
-            return Err(AppError::GmailResponseIncomplete);
+        let messages = match res.messages {
+            Some(messages) => messages,
+            // an empty mailbox has no messages field
+            None if res.next_page_token.is_none() && res.result_size_estimate == Some(0) => {
+                Vec::new()
+            }
+            None => {
+                error!("messages_list returned no messages field");
+                return Err(AppError::GmailResponseIncomplete);
+            }
         };
 
         self.repo.insert_skeleton_messages(&messages).await?;
@@ -99,13 +106,13 @@ impl GmailClient {
 
         let mut next_page_token = res.next_page_token;
         // until no new page token is returned,
-        let mut id = 1;
         while let Some(token) = next_page_token {
-            id += 1;
+            // how many mails there are is only known at the end
             progress.report(Progress::Update {
-                completed: id,
-                out_of: Some(10.max(id + 2)),
+                completed: 0,
+                out_of: Some(1),
             });
+            progress.report_message(format!("Listing mails, {} found", listed_ids.len()).into());
 
             info!("fetching messages page token={token}");
 
@@ -239,6 +246,36 @@ mod tests {
 
     /// The mock answers in order, so an extra `messages.get` for the cached message
     /// would receive a wrong response and fail the sync.
+    #[tokio::test]
+    async fn full_sync_of_an_empty_mailbox_works() {
+        // one connection, since every connection to sqlite::memory: is its own database
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        let config = r#"{"Gmail":{"history_id":"KnownStale","scopes":[]}}"#;
+        sqlx::query("INSERT INTO email_accounts (id, email, account_name, account_config) VALUES (1, 'a@b.c', 'test', ?)")
+            .bind(config)
+            .execute(&db)
+            .await
+            .unwrap();
+        let gmail = mock_gmail(vec![
+            (200, json!({"historyId": "7"}).to_string()),
+            (200, json!({"resultSizeEstimate": 0}).to_string()),
+        ])
+        .await;
+        let client = GmailClient::new(1, db.clone(), "a@b.c".into(), gmail);
+        client.full_sync(Channel::new(|_| Ok(()))).await.unwrap();
+
+        let stored: String = sqlx::query_scalar("SELECT account_config FROM email_accounts")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(stored.contains(r#""LastSynced":"7""#), "{stored}");
+    }
+
     #[tokio::test]
     async fn full_sync_downloads_only_missing_messages_and_refreshes_labels() {
         // a file, since every pooled connection to sqlite::memory: is its own database
