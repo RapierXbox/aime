@@ -38,8 +38,8 @@ services:
       - ../../.github/scripts/proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     networks:
       inside:
-        ipv4_address: 198.51.100.2
-        ipv6_address: 2001:db8:2::2
+        ipv4_address: 198.51.100.10
+        ipv6_address: 2001:db8:2::10
       outside:
         aliases: [proxy-outside]
 

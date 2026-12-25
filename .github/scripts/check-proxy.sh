@@ -53,7 +53,7 @@ check() {
 }
 
 echo "caddy trusts the proxy"
-start '["198.51.100.2", "2001:db8:2::2"]' "$@"
+start '["198.51.100.10", "2001:db8:2::10"]' "$@"
 for ip in 4 6; do
   if ((ip == 4)); then bob=192.0.2.11 fake=203.0.113.%i; else bob=2001:db8:1:b::11 fake=2001:db8:f:%i::1; fi
   check "alice, a made up address each time" 10 13 alice proxy "$fake" 20
