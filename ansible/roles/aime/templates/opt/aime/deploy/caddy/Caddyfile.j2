@@ -2,6 +2,13 @@
 {
 	auto_https off
 	admin off
+{% if aime.trusted_proxies %}
+	servers {
+		trusted_proxies static {{ aime.trusted_proxies | join(' ') }}
+		# the last address that is not a trusted proxy. everything before it may be made up by the client
+		trusted_proxies_strict
+	}
+{% endif %}
 }
 
 :80 {
@@ -27,6 +34,7 @@
 		}
 		header Cache-Control no-store
 		reverse_proxy backend:8080 {
+			header_up X-Forwarded-For {client_ip}
 			flush_interval -1
 		}
 	}
@@ -39,7 +47,9 @@
 		}
 		header Cache-Control no-store
 		reverse_proxy backend:8080 {
-			# caddy sets X-Forwarded-For to the real client; the backend trusts it (TRUST_PROXY=true)
+			# one address, whatever came in: of whoever connects, or what a trusted proxy says.
+			# the backend relies on it (TRUST_PROXY=true)
+			header_up X-Forwarded-For {client_ip}
 			health_uri /readyz
 			health_interval 15s
 		}

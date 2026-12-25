@@ -19,10 +19,17 @@ type Account struct {
 	PasswordSalt []byte
 }
 
-func (s *Store) CreateAccount(ctx context.Context, email string, hash, salt []byte) (int64, error) {
+// createAccount also books the start credits (microcredits)
+func (s *Store) CreateAccount(ctx context.Context, email string, hash, salt []byte, startCredits int64) (int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
 	var id int64
 	// no unique violation on purpose: postgres would write the email into its own log
-	err := s.pool.QueryRow(ctx,
+	err = tx.QueryRow(ctx,
 		`INSERT INTO accounts (email, password_hash, password_salt)
 		 VALUES ($1, $2, $3)
 		 ON CONFLICT (email) DO NOTHING
@@ -32,7 +39,15 @@ func (s *Store) CreateAccount(ctx context.Context, email string, hash, salt []by
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrEmailTaken
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if startCredits > 0 {
+		if err := bookStartCredits(ctx, tx, id, startCredits); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit(ctx)
 }
 
 func (s *Store) AccountByEmail(ctx context.Context, email string) (Account, error) {

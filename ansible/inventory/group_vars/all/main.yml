@@ -10,10 +10,17 @@ aime_defaults:
   app_dir: /opt/aime
   repo:
     url: "https://github.com/RapierXbox/aime.git"
+  # an https proxy in front of caddy, as caddy sees its address: ["192.0.2.7"]. only from there caddy takes
+  # the address of a client out of X-Forwarded-For, see the readme. every host in this list can fake addresses,
+  # so never put a whole network in here
+  trusted_proxies: []
   postgres:
     user: aime
     db: aime
     password: "{{ vault_postgres_password }}"
+  billing:
+    enforce: true # false: no credits are no reason to refuse anybody, usage is booked all the same
+    start_credits: 250 # for a new account, how it was calculated is in the readme
   backup:
     max_mb: 5000 # per file, also the caddy body cap for /v1/backups
     total_cap_gb: 40 # all accounts together, leave room for postgres on the same disk
