@@ -66,6 +66,34 @@ func TestBackupChain(t *testing.T) {
 	}
 }
 
+func TestUploadForAVersion(t *testing.T) {
+	a := newTestAPI(t, func(c *config.Config) { c.BackupTotalCapGB = 1 })
+	d := a.signUp()
+	next := func() float64 { return a.want(200, "GET", "/v1/backups", d.token, nil)["next_version"].(float64) }
+
+	if got := next(); got != 1 {
+		t.Fatalf("next_version of a new account is %v", got)
+	}
+	a.want(409, "POST", "/v1/backups", d.token, []byte("data"), "X-Backup-Version", "2")
+	a.want(400, "POST", "/v1/backups", d.token, []byte("data"), "X-Backup-Version", "0")
+	got := parallel(6, func() int {
+		status, _ := a.do("POST", "/v1/backups", d.token, []byte("data"), "X-Backup-Version", "1")
+		return status
+	})
+	if got[201] != 1 || got[201]+got[409]+got[429] != 6 {
+		t.Errorf("6 uploads for the same version: %v, want exactly one 201", got)
+	}
+	if files := a.blobFiles(); len(files) != 1 {
+		t.Errorf("%d files, want 1", len(files))
+	}
+	// a full server is refused as such and does not use up the number
+	a.exec("UPDATE backups SET size_bytes = 1 << 30")
+	a.want(507, "POST", "/v1/backups", d.token, []byte("data"), "X-Backup-Version", "2")
+	if got := next(); got != 2 {
+		t.Errorf("next_version is %v, want 2", got)
+	}
+}
+
 func TestParallelDeltasMakeOneChain(t *testing.T) {
 	a := newTestAPI(t, nil)
 	d := a.signUp()

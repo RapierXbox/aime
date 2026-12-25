@@ -27,6 +27,7 @@ vi.mock("@/bindings", () => ({
   events: {
     aimeAuth: { listen: vi.fn(async () => () => {}) },
     searchIndex: { listen: vi.fn(async () => () => {}) },
+    backupActivity: { listen: vi.fn(async () => () => {}) },
   },
 }));
 

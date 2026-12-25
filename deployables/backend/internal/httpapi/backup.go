@@ -24,6 +24,7 @@ const (
 	backupChecksumHeader = "X-Backup-Checksum" // hex sha256 of the body, optional; upload fails if it does not match
 	backupMetaHeader     = "X-Backup-Meta"     // json the client needs to decrypt (kdf params, nonce ...), opaque to us
 	backupParentHeader   = "X-Backup-Parent"   // id of the backup this one is a delta of, optional
+	backupVersionHeader  = "X-Backup-Version"  // version the blob is encrypted for, optional; upload fails if it is not the next one
 	maxBackupMeta        = 4 << 10
 
 	backupCommitTimeout = 30 * time.Second
@@ -45,7 +46,8 @@ func toBackupRes(b store.Backup) backupRes {
 }
 
 type backupListRes struct {
-	Backups          []backupRes `json:"backups"` // newest first
+	Backups          []backupRes `json:"backups"`      // newest first
+	NextVersion      int         `json:"next_version"` // for X-Backup-Version
 	StorageUsedBytes int64       `json:"storage_used_bytes"`
 }
 
@@ -62,7 +64,13 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	res := backupListRes{Backups: make([]backupRes, 0, len(list))}
+	next, err := s.Store.NextBackupVersion(r.Context(), accountID)
+	if err != nil {
+		s.Log.Error("failed to read the next backup version", "error", err)
+		s.writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	res := backupListRes{Backups: make([]backupRes, 0, len(list)), NextVersion: next}
 	for _, b := range list {
 		res.Backups = append(res.Backups, toBackupRes(b))
 		res.StorageUsedBytes += b.SizeBytes
@@ -124,6 +132,12 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	version, err := parseBackupVersion(r.Header.Get(backupVersionHeader))
+	if err != nil {
+		result = "rejected"
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// cheap early rejections; CreateBackup repeats them under the account lock
 	used, err := s.Store.StorageUsed(r.Context(), accountID)
@@ -147,6 +161,17 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 	if n >= s.Cfg.BackupMaxVersions {
 		result = "rejected"
 		s.writeError(w, http.StatusConflict, "backup limit reached, delete one first")
+		return
+	}
+	next, err := s.Store.NextBackupVersion(r.Context(), accountID)
+	if err != nil {
+		s.Log.Error("failed to read the next backup version", "error", err)
+		s.writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	if version != 0 && version != next {
+		result = "rejected"
+		s.writeError(w, http.StatusConflict, "version is not the next one, list again")
 		return
 	}
 	if quota := s.backupQuota(); quota.TotalCapBytes > 0 {
@@ -226,6 +251,7 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), backupCommitTimeout)
 	defer cancel()
 	b, err := s.Store.CreateBackup(commitCtx, accountID, s.backupQuota(), s.Billing, store.NewBackup{
+		Version:     version,
 		ParentID:    parentID,
 		StoragePath: rel,
 		SizeBytes:   size,
@@ -237,6 +263,11 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		discard()
 		result = "rejected"
 		s.writeError(w, http.StatusConflict, "backup limit reached, delete one first")
+		return
+	case errors.Is(err, store.ErrBackupVersion):
+		discard()
+		result = "rejected"
+		s.writeError(w, http.StatusConflict, "version is not the next one, list again")
 		return
 	case errors.Is(err, store.ErrStorageQuota):
 		discard()
@@ -386,6 +417,18 @@ func parseBackupParent(raw string) (*int64, error) {
 		return nil, fmt.Errorf("%s must be a backup id", backupParentHeader)
 	}
 	return &id, nil
+}
+
+// parseBackupVersion: 0 means the client does not care
+func parseBackupVersion(raw string) (int, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("%s must be a version number", backupVersionHeader)
+	}
+	return v, nil
 }
 
 func isHexSHA256(s string) bool {

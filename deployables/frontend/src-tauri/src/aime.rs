@@ -13,7 +13,7 @@ use tauri_specta::Event;
 use thiserror::Error;
 
 use crate::{secret_store, AppError};
-use client::{AimeClient, DeviceStore};
+use client::{AimeClient, SecretStore};
 
 mod api;
 pub mod client;
@@ -23,7 +23,7 @@ pub mod tests;
 
 /// Runtime environment, then the environment or .env file of the build (see build.rs), then the
 /// address of `task up:local`
-fn api_url() -> String {
+pub fn api_url() -> String {
     std::env::var("AIME_API_URL")
         .ok()
         .filter(|url| !url.is_empty())
@@ -70,6 +70,39 @@ pub enum AimeError {
     SearchOff,
     #[error("could not access the local database")]
     Database,
+    #[error("could not read or write a file")]
+    Disk,
+    #[error("no backup key on this device")]
+    BackupKeyMissing,
+    #[error("there is a backup key on this device already")]
+    BackupKeyExists,
+    #[error("not the words of a backup key")]
+    InvalidBackupKey,
+    #[error("the backups were made with another key")]
+    WrongBackupKey,
+    #[error("a backup or restore is running")]
+    BackupRunning,
+    #[error("the account has as many backups as it can have")]
+    BackupLimit,
+    #[error("another device made a backup at the same time")]
+    BackupConflict,
+    #[error("the backup does not exist anymore")]
+    BackupGone,
+    #[error("the backup is larger than the server allows")]
+    BackupTooBig,
+    #[error("the disk of the server is full")]
+    ServerFull,
+    #[error("the backup is damaged or was changed")]
+    BackupDamaged,
+    #[error("the backup is from a newer version of the app")]
+    BackupTooNew,
+}
+
+impl From<std::io::Error> for AimeError {
+    fn from(e: std::io::Error) -> Self {
+        error!("local files: {e}");
+        Self::Disk
+    }
 }
 
 impl From<sqlx::Error> for AimeError {
@@ -176,19 +209,19 @@ pub struct EnrollmentToken {
     expires_at: String,
 }
 
-/// The device in the system keyring, one entry per server so a dev build can switch between them
-struct KeyringDevice {
-    app: AppHandle,
-    keyring_key: String,
+/// A secret in the system keyring, one entry per server so a dev build can switch between them
+pub struct KeyringSecret {
+    pub app: AppHandle,
+    pub keyring_key: String,
 }
 
-impl DeviceStore for KeyringDevice {
+impl SecretStore for KeyringSecret {
     fn load(&self) -> Result<Option<String>, AppError> {
         secret_store::get_password(&self.app, &self.keyring_key)
     }
 
-    fn save(&self, device: &str) -> Result<(), AppError> {
-        secret_store::set_password(&self.app, &self.keyring_key, device)
+    fn save(&self, secret: &str) -> Result<(), AppError> {
+        secret_store::set_password(&self.app, &self.keyring_key, secret)
     }
 
     fn delete(&self) -> Result<(), AppError> {
@@ -202,7 +235,7 @@ pub fn setup(app: &App) {
     let api_url = api_url();
     info!("aime server: {api_url}");
 
-    let store = KeyringDevice {
+    let store = KeyringSecret {
         app: app.handle().clone(),
         keyring_key: secret_store::fmt_aime_device_keyring_user(&api_url),
     };

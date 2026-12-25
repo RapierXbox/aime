@@ -13,6 +13,7 @@ var (
 	ErrBackupLimit    = errors.New("backup limit reached")
 	ErrBackupInUse    = errors.New("backup is the parent of a delta")
 	ErrBackupStale    = errors.New("parent is not the latest backup")
+	ErrBackupVersion  = errors.New("version is not the next one")
 	ErrBackupBoundary = errors.New("prune boundary must be a full backup")
 	ErrStorageQuota   = errors.New("free storage exceeded on empty balance")
 	ErrStorageFull    = errors.New("server storage cap reached")
@@ -97,7 +98,18 @@ func (s *Store) GetBackup(ctx context.Context, accountID, id int64) (Backup, err
 	))
 }
 
+// NextBackupVersion is the number the next upload gets, unless another one is faster
+func (s *Store) NextBackupVersion(ctx context.Context, accountID int64) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT backup_version_seq + 1 FROM accounts WHERE id = $1`, accountID).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return n, err
+}
+
 type NewBackup struct {
+	Version     int    // the version the client encrypted the blob for, 0 = any
 	ParentID    *int64 // set for a delta; must be the accounts current head
 	StoragePath string
 	SizeBytes   int64
@@ -142,6 +154,9 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 	).Scan(&version, &balance)
 	if err != nil {
 		return Backup{}, err
+	}
+	if nb.Version != 0 && nb.Version != version {
+		return Backup{}, ErrBackupVersion // the rollback gives the number back
 	}
 
 	var count, headVersion int
