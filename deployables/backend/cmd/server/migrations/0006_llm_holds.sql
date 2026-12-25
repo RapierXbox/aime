@@ -9,7 +9,8 @@ CREATE TABLE llm_holds (
     backend TEXT NOT NULL,
     cost_microcredits BIGINT NOT NULL,
     day DATE NOT NULL,              -- the row in llm_spend it is part of
-    expires_at TIMESTAMPTZ NOT NULL -- the call is over by then. a hold that is left was lost in a crash
+    expires_at TIMESTAMPTZ NOT NULL, -- the call is over by then. a hold that is left was lost on the way
+    sent BOOLEAN NOT NULL DEFAULT false -- set right before the call goes out. a lost hold without it is free
 );
 CREATE INDEX ON llm_holds (account_id);
 

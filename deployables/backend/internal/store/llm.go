@@ -32,7 +32,8 @@ type NewHold struct {
 }
 
 // OpenHold takes the most a call can cost out of the balance before it starts. the account lock keeps parallel
-// calls of one account apart, the advisory lock the ones of different accounts at the server caps
+// calls of one account apart, the advisory lock the ones of different accounts at the server caps.
+// an id together with an error means the commit failed and may have gone through all the same, release it
 func (s *Store) OpenHold(ctx context.Context, accountID int64, h NewHold, caps LLMCaps) (int64, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -111,6 +112,15 @@ func (s *Store) OpenHold(ctx context.Context, accountID int64, h NewHold, caps L
 	return id, tx.Commit(ctx)
 }
 
+// MarkHoldSent has to succeed before the call goes to the backend, see SettleLostHolds
+func (s *Store) MarkHoldSent(ctx context.Context, accountID, id int64) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE llm_holds SET sent = true WHERE id = $1 AND account_id = $2`, id, accountID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // SettleHold books what the call really cost and gives the rest back. never more than the hold: that is what
 // the balance and the caps were checked for. returns the new balance
 func (s *Store) SettleHold(ctx context.Context, accountID, id, cost, tokens int64) (int64, error) {
@@ -171,30 +181,39 @@ func (s *Store) closeHold(ctx context.Context, accountID, id int64, book func(he
 	return balance, tx.Commit(ctx)
 }
 
-// SettleLostHolds books holds nobody came back for in full. the server died in the middle of the call, so the
-// backend may have sent us a bill and nobody knows how high
-func (s *Store) SettleLostHolds(ctx context.Context) (count, cost int64, err error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, account_id, cost_microcredits FROM llm_holds WHERE expires_at < now()`)
+// SettleLostHolds closes holds nobody came back for. a call that was sent is booked in full, the backend may
+// send us a bill for it and nobody knows how high. one that was never sent costs nothing
+func (s *Store) SettleLostHolds(ctx context.Context) (booked, cost, released int64, err error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, account_id, cost_microcredits, sent FROM llm_holds WHERE expires_at < now()`)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	type hold struct{ ID, AccountID, Cost int64 }
+	type hold struct {
+		ID, AccountID, Cost int64
+		Sent                bool
+	}
 	lost, err := pgx.CollectRows(rows, pgx.RowToStructByPos[hold])
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	var errs []error
 	for _, h := range lost {
-		_, err := s.SettleHold(ctx, h.AccountID, h.ID, h.Cost, 0)
-		if errors.Is(err, ErrNotFound) {
-			continue // the account was deleted just now
+		var err error
+		if h.Sent {
+			_, err = s.SettleHold(ctx, h.AccountID, h.ID, h.Cost, 0)
+		} else {
+			err = s.ReleaseHold(ctx, h.AccountID, h.ID)
 		}
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound): // closed or the account deleted just now
+		case err != nil:
 			errs = append(errs, err)
-			continue
+		case h.Sent:
+			booked++
+			cost += h.Cost
+		default:
+			released++
 		}
-		count++
-		cost += h.Cost
 	}
-	return count, cost, errors.Join(errs...)
+	return booked, cost, released, errors.Join(errs...)
 }

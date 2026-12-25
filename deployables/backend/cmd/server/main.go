@@ -160,7 +160,7 @@ func runJanitor(ctx context.Context, st *store.Store, m *metrics.Metrics, logger
 			m.AddPurged("passkey_flows", purged.PasskeyFlows)
 			logger.Info("janitor purged expired rows", "challanges", purged.Challenges, "enrollment_tokens", purged.EnrollmentTokens, "sessions", purged.Sessions, "passkey_flows", purged.PasskeyFlows)
 		}
-		holds, cost, holdsErr := st.SettleLostHolds(purgeCtx)
+		holds, cost, released, holdsErr := st.SettleLostHolds(purgeCtx)
 		if holdsErr != nil && ctx.Err() == nil {
 			logger.Error("settling lost chat calls failed", "error", holdsErr)
 		}
@@ -168,6 +168,10 @@ func runJanitor(ctx context.Context, st *store.Store, m *metrics.Metrics, logger
 			m.AddPurged("llm_holds", holds)
 			m.AddCharged("llm", cost)
 			logger.Warn("chat calls were lost in a crash or restart, their holds are booked in full", "calls", holds, "microcredits", cost)
+		}
+		if released > 0 {
+			m.AddPurged("llm_holds", released)
+			logger.Warn("chat calls were lost before they were sent, their holds are given back", "calls", released)
 		}
 		counts, countErr := st.TableCounts(purgeCtx)
 		if countErr != nil && ctx.Err() == nil {

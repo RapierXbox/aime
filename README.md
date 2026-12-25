@@ -169,4 +169,4 @@ these limits work without `aime.billing.enforce` too, because a call spends real
 - `account_concurrency: 2` calls at once and `account_per_minute: 10` per account, `concurrency: 16` for the server, `max_body_kb: 128`, `timeout: 10m`
 
 the numbers of the backend are what is booked in the end, as `llm` in `usage_events`. if it does not say them, or breaks in the middle of an answer, the part that is not known is booked as the most it can be. an error before the answer costs nothing.
-who hangs up pays for the whole answer: the server reads it to the end, because only there the real numbers are. calls that were lost in a crash or a restart are booked with everything that was on hold, up to 20 minutes later.
+who hangs up pays for the whole answer: the server reads it to the end, because only there the real numbers are. calls that were lost in a crash or a restart are booked with everything that was on hold, up to 20 minutes later. if the call was not sent to the model yet, the credits on hold are given back instead.
