@@ -29,6 +29,7 @@ export default function DraftsPage({ accountId }: { accountId: string }) {
         <button
           type="button"
           key={d.id}
+          aria-current={panel?.view === "draft" && panel.draftId === d.id}
           className={`text-left p-3 border-b border-border hover:bg-muted ${panel?.view === "draft" && panel.draftId === d.id ? "bg-muted" : ""}`}
           onClick={() => void select(accountId, d.id).catch(() => {})}
         >

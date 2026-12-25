@@ -115,6 +115,13 @@ const PLUGINS = [
   )),
 ];
 
+// "example.com" is what people type, but without a scheme no link is made
+function withScheme(url: string) {
+  // no dot in the scheme, so "example.com:8080" still gets https
+  if (/^[a-z][a-z0-9+-]*:/i.test(url)) return url;
+  return /^[^\s/@]+@[^\s/@]+$/.test(url) ? `mailto:${url}` : `https://${url}`;
+}
+
 function ToolbarButton({
   label,
   disabled,
@@ -161,7 +168,12 @@ export function RichTextEditor({
   // Inline URL field: WKWebView (Tauri on macOS) has no window.prompt UI.
   const [linkUrl, setLinkUrl] = useState<string | null>(null);
   const insertLink = (url: string) => {
-    if (url) upsertLink(editor, { url });
+    if (url)
+      upsertLink(editor, {
+        url: withScheme(url),
+        // with nothing selected the link reads as typed, not with the added scheme
+        text: editor.api.isExpanded() ? undefined : url,
+      });
     setLinkUrl(null);
   };
   return (
