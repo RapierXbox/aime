@@ -46,6 +46,22 @@ func TestInferenceCostsCredits(t *testing.T) {
 	}
 }
 
+func TestStartCredits(t *testing.T) {
+	a := newTestAPI(t, func(c *config.Config) { c.BillingEnforce, c.StartCredits = true, 2 })
+	d := a.signUp()
+	if b := a.want(200, "GET", "/v1/account", d.token, nil)["balance_microcredits"]; b != 2e6 {
+		t.Errorf("a new account has %v, want 2000000", b)
+	}
+	a.want(200, "POST", "/v1/embed", d.token, obj{"texts": []string{"one two three"}}) // 4 tokens
+	if b := a.balance(d.account); b != 2_000_000-80 {
+		t.Errorf("the balance is %d, want 1999920", b)
+	}
+	used := a.want(200, "GET", "/v1/account/usage", d.token, nil)
+	if total := used["total"].(map[string]any); len(used["rows"].([]any)) != 1 || total["calls"] != 1.0 || total["cost_microcredits"] != 80.0 {
+		t.Errorf("one call was made, the usage is %v", used)
+	}
+}
+
 func TestParallelCallsCannotOverdraw(t *testing.T) {
 	a := newTestAPI(t, func(c *config.Config) { c.BillingEnforce, c.InferConcurrency = true, 2 })
 	d := a.signUp()

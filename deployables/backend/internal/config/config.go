@@ -29,6 +29,8 @@ type Config struct {
 	InferConcurrency int           // parallel model calls
 	InferTimeout     time.Duration // per request, incl. queueing
 
+	StartCredits int64 // whole credits a new account gets
+
 	TrustProxy     bool // client ip from X-Forwarded-For (behind caddy)
 	BillingEnforce bool // 402 on empty balance
 }
@@ -88,6 +90,10 @@ func Load() (*Config, error) {
 	if err != nil || infer_timeout <= 0 {
 		return nil, fmt.Errorf("INFER_TIMEOUT invalid: %s (need a duration like 30s)", getenv("INFER_TIMEOUT", ""))
 	}
+	start_credits, err := strconv.Atoi(getenv("START_CREDITS", "0"))
+	if err != nil || start_credits < 0 || start_credits > 1_000_000 {
+		return nil, fmt.Errorf("START_CREDITS invalid: %s (need an integer from 0 to 1000000)", getenv("START_CREDITS", ""))
+	}
 	trust_proxy, err := strconv.ParseBool(getenv("TRUST_PROXY", "false"))
 	if err != nil {
 		return nil, fmt.Errorf("TRUST_PROXY invalid: %s (need true or false)", getenv("TRUST_PROXY", ""))
@@ -113,6 +119,7 @@ func Load() (*Config, error) {
 		AuthConcurrency:   auth_concurrency,
 		InferConcurrency:  infer_concurrency,
 		InferTimeout:      infer_timeout,
+		StartCredits:      int64(start_credits),
 		TrustProxy:        trust_proxy,
 		BillingEnforce:    billing_enforce,
 	}, nil

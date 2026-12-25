@@ -23,7 +23,9 @@ const (
 	storageBillEvery = 24 * time.Hour // per account; the elapsed time is prorated exactly
 )
 
-// microcredits; 1 credit = 1_000_000
+// Credit in microcredits, the unit of every price, cost and balance
+const Credit = int64(1_000_000)
+
 type Pricing struct {
 	EmbedPer1kTokens  int64
 	RerankPer1kTokens int64

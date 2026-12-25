@@ -92,7 +92,7 @@ func TestSweepNeedsADatabaseThatKnowsBackups(t *testing.T) {
 		t.Errorf("no word about it in the log: %s", logs.String())
 	}
 
-	id, err := st.CreateAccount(ctx, "a@example.com", []byte("h"), []byte("s"))
+	id, err := st.CreateAccount(ctx, "a@example.com", []byte("h"), []byte("s"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

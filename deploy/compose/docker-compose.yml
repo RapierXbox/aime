@@ -46,6 +46,7 @@ services:
       MODEL_DIR: /models
       EMBED_POOLING: ${EMBED_POOLING:-mean}
       BILLING_ENFORCE: ${BILLING_ENFORCE:-true}
+      START_CREDITS: ${START_CREDITS:-0}
       TRUST_PROXY: "true" # only reachable through caddy
       BACKUP_DIR: /backups
       MAX_BACKUP_MB: ${MAX_BACKUP_MB:-5000}

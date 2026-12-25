@@ -12,6 +12,7 @@ import (
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/rapierxbox/aime/backend/internal/auth"
+	"github.com/rapierxbox/aime/backend/internal/billing"
 	"github.com/rapierxbox/aime/backend/internal/store"
 )
 
@@ -96,7 +97,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	if !s.withArgon(w, r, func() { hash, salt = auth.HashPassword(req.Password) }) {
 		return
 	}
-	accountID, err := s.Store.CreateAccount(r.Context(), email, hash, salt)
+	accountID, err := s.Store.CreateAccount(r.Context(), email, hash, salt, s.Cfg.StartCredits*billing.Credit)
 	if errors.Is(err, store.ErrEmailTaken) {
 		s.writeError(w, http.StatusConflict, "email already registred")
 		return
