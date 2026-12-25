@@ -57,6 +57,8 @@ the auth conists of two main parts, both of which are pq. passkeys are an extra 
 #### master backup key
 this is a on device generated 128bit key used for encrypting your backups. this is never send in any way to the server.
 you can transfer it to other devices via a qr code, 12 words or via your icloud keychain. if possible its encryptet in storage via biometrics.
+
+an account can store 5 GB, all its backups together (`aime.backup.account_cap_gb`, or `BACKUP_ACCOUNT_CAP_GB` for the backend, 0 = no limit), no matter how many credits it has. the app never deletes a backup on its own: when there is no space left it says so, and the user picks an old one to delete. accounts that are above the limit keep everything, they only cannot upload.
 #### devices sessions and enrollment
 do enroll a new device you can create a enrollment token. its single use and has a short ttl. it can be generated via account password, a passkey, a qr from another device or a mail link. then you generate a public and private keypair on your device. you then enroll your device using the public key and a enrollment token. 
 when you then want to pull a backup or use a encoding endpoint you can use your public key with your device id to generate a session token by generating a challange and solving it with your sk. its also possible to disable some login methods for more security. 

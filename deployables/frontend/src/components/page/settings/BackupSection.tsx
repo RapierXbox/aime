@@ -5,6 +5,7 @@ import {
   commands,
   type Backup,
   type BackupActivity,
+  type BackupList as List,
   type BackupProblem,
   type BackupStep,
   type LocalCopy,
@@ -214,10 +215,12 @@ const PROBLEMS: Record<BackupProblem, string> = {
   TooNew: "needs a newer version of the app",
 };
 
-const BackupEntry: React.FC<{ backup: Backup; busy: boolean }> = ({
-  backup,
-  busy,
-}) => {
+const BackupEntry: React.FC<{
+  backup: Backup;
+  /** without it there is nothing to restore */
+  only: boolean;
+  busy: boolean;
+}> = ({ backup, only, busy }) => {
   const queryClient = useQueryClient();
   const remove = useAimeAction(async () => {
     await unwrap(commands.backupDelete(backup.id));
@@ -249,7 +252,11 @@ const BackupEntry: React.FC<{ backup: Backup; busy: boolean }> = ({
         )}
         <ConfirmButton
           label={remove.isPending ? "Deleting…" : "Delete"}
-          question="This cannot be undone."
+          question={
+            only
+              ? "This is the only backup you can restore. Until you make a new one there is none. This cannot be undone."
+              : "This cannot be undone."
+          }
           disabled={busy || remove.disabled}
           onConfirm={remove.run}
         />
@@ -259,8 +266,14 @@ const BackupEntry: React.FC<{ backup: Backup; busy: boolean }> = ({
   );
 };
 
+const usedSpace = ({ storage_used_bytes, storage_limit_bytes }: List) =>
+  storage_limit_bytes === null
+    ? `${formatSize(storage_used_bytes)} in total.`
+    : `${formatSize(storage_used_bytes)} of ${formatSize(storage_limit_bytes)} used.`;
+
 const BackupList: React.FC<{ busy: boolean }> = ({ busy }) => {
   const list = useQuery(aimeQueries.backups);
+  const usable = list.data?.backups.filter((it) => !it.problem) ?? [];
 
   return (
     <>
@@ -272,11 +285,16 @@ const BackupList: React.FC<{ busy: boolean }> = ({ busy }) => {
           <p className="text-sm text-muted-foreground">
             {list.data.backups.length === 0
               ? "There are no backups yet."
-              : `${formatSize(list.data.storage_used_bytes)} in total. To restore a backup, download it first. Your mail stays as it is until you confirm.`}
+              : `${usedSpace(list.data)} To restore a backup, download it first. Your mail stays as it is until you confirm.`}
           </p>
           <ul className="flex flex-col">
             {list.data.backups.map((backup) => (
-              <BackupEntry backup={backup} busy={busy} key={backup.id} />
+              <BackupEntry
+                backup={backup}
+                only={usable.length === 1 && usable[0] === backup}
+                busy={busy}
+                key={backup.id}
+              />
             ))}
           </ul>
         </>

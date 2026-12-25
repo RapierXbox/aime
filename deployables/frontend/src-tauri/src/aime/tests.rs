@@ -1112,6 +1112,11 @@ async fn a_refused_upload_says_why() {
         ),
         (
             409,
+            "backup limit of 5 GB per account reached, delete one first",
+            AimeError::AccountFull,
+        ),
+        (
+            409,
             "version is not the next one, list again",
             AimeError::BackupConflict,
         ),

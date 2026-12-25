@@ -145,7 +145,7 @@ export type AimeDevice = {
 
 export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "PasskeyRefused" } | { kind: "Browser" } | { kind: "BrowserTimeout" } | { kind: "Cancelled" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
 /**  the server found the input invalid and says why */
-{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "IndexRebuilding" } | { kind: "Database" } | { kind: "Disk" } | { kind: "BackupKeyMissing" } | { kind: "BackupKeyExists" } | { kind: "InvalidBackupKey" } | { kind: "WrongBackupKey" } | { kind: "BackupRunning" } | { kind: "BackupLimit" } | { kind: "BackupConflict" } | { kind: "BackupGone" } | { kind: "BackupTooBig" } | { kind: "ServerFull" } | { kind: "BackupDamaged" } | { kind: "BackupTooNew" };
+{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "IndexRebuilding" } | { kind: "Database" } | { kind: "Disk" } | { kind: "BackupKeyMissing" } | { kind: "BackupKeyExists" } | { kind: "InvalidBackupKey" } | { kind: "WrongBackupKey" } | { kind: "BackupRunning" } | { kind: "BackupLimit" } | { kind: "AccountFull" } | { kind: "BackupConflict" } | { kind: "BackupGone" } | { kind: "BackupTooBig" } | { kind: "ServerFull" } | { kind: "BackupDamaged" } | { kind: "BackupTooNew" };
 
 export type AimePasskey = {
 	id: number,
@@ -199,6 +199,8 @@ export type BackupList = {
 	/**  newest first */
 	backups: Backup[],
 	storage_used_bytes: number,
+	/**  null if there is no limit */
+	storage_limit_bytes: number | null,
 };
 
 export type BackupProblem = "NoKey" | "OtherKey" | 
