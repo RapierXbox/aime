@@ -86,7 +86,7 @@ func (s *Store) GetBackup(ctx context.Context, accountID, id int64) (Backup, err
 	))
 }
 
-// nextBackupVersion is the number the next upload gets, unless another one is faster
+// NextBackupVersion is the number the next upload gets, unless another one is faster
 func (s *Store) NextBackupVersion(ctx context.Context, accountID int64) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `SELECT backup_version_seq + 1 FROM accounts WHERE id = $1`, accountID).Scan(&n)

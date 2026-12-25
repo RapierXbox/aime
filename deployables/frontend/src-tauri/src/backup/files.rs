@@ -245,7 +245,10 @@ pub fn use_next(dir: &Path, copy: &LocalCopy) -> Result<()> {
 /// Changes to the copy that `use_next` has chosen. Runs before the database is opened, and can be
 /// cut off at any point: then the next start does the rest. After an error everything is as before.
 pub async fn change_database(db: &Path, dir: &Path) -> Result<()> {
-    clear(&dir.join(WORK_DIR))?;
+    // leftovers must not keep the chosen copy waiting for a later start, a WorkDir clears them again
+    if let Err(e) = clear(&dir.join(WORK_DIR)) {
+        warn!("could not delete temporary files of a backup: {e}");
+    }
     let mut chosen = None;
     for entry in found(fs::read_dir(dir))?.into_iter().flatten() {
         let path = entry?.path();
