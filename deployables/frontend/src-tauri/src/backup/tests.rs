@@ -7,6 +7,7 @@ use std::{
         atomic::{AtomicU32, Ordering::SeqCst},
         Arc, Mutex,
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -190,7 +191,7 @@ impl<S: BackupServer + Clone + 'static> Device<S> {
     }
 
     async fn restart(self) -> Self {
-        self.db.close().await;
+        files::close(&self.db).await;
         Self::start(self.dir, self.keyring, self.server).await
     }
 
@@ -526,7 +527,7 @@ async fn a_change_of_the_database_goes_on_after_a_crash() {
         .await
         .unwrap();
     // the old database was moved away, then the power went out
-    laptop.db.close().await;
+    files::close(&laptop.db).await;
     let backup = laptop.dir.0.join("backup");
     fs::rename(
         laptop.dir.0.join("aime.sqlite"),
@@ -565,13 +566,36 @@ async fn a_database_in_use_is_not_replaced() {
     );
     assert_eq!(laptop.mails().await, ["hello", "second"]);
     assert_eq!(laptop.copies(), copies);
-    other.close().await;
+    files::close(&other).await;
 
     // not at the next start either, only when asked again
     let laptop = laptop.restart().await;
     assert_eq!(laptop.mails().await, ["hello", "second"]);
     laptop.backups.use_copy(&copies[0].1).await.unwrap();
     assert_eq!(laptop.restart().await.mails().await, ["hello"]);
+}
+
+#[tokio::test]
+async fn closing_also_closes_what_is_just_given_back() {
+    let dir = TestDir::new();
+    let options = SqliteConnectOptions::new()
+        .filename(dir.0.join("aime.sqlite"))
+        .create_if_missing(true);
+    let db = SqlitePoolOptions::new()
+        .after_release(|_, _| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(true)
+            })
+        })
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1").execute(&db).await.unwrap();
+    // now the connection is on its way, and did not see yet that the pool gets closed
+    tokio::task::yield_now().await;
+    files::close(&db).await;
+    assert_eq!(db.size(), 0);
 }
 
 #[tokio::test]
@@ -599,7 +623,7 @@ async fn backups_of_other_versions_and_systems() {
         files::snapshot(&device.db, &copy).await.unwrap();
         let db = open(&copy).await;
         sqlx::raw_sql(sql).execute(&db).await.unwrap();
-        db.close().await;
+        files::close(&db).await;
         files::prepare(&copy).await
     };
 
