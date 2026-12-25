@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestBertNormalize(t *testing.T) {
@@ -48,7 +49,7 @@ func TestSpmNormalize(t *testing.T) {
 }
 
 func TestNextChunkKeepsWordsWhole(t *testing.T) {
-	text := strings.Repeat("Grüße aus Köln ", 100) + strings.Repeat("x", 300)
+	text := strings.Repeat("Grüße aus Köln ", 100) + strings.Repeat("x", 80)
 	var words []string
 	for rest := text; rest != ""; {
 		var chunk string
@@ -57,6 +58,23 @@ func TestNextChunkKeepsWordsWhole(t *testing.T) {
 	}
 	if want := strings.Fields(text); !slices.Equal(words, want) {
 		t.Errorf("got %d words back, want %d", len(words), len(want))
+	}
+}
+
+func TestNextChunkCutsTextWithoutSpaces(t *testing.T) {
+	for _, text := range []string{strings.Repeat("a", 1000), strings.Repeat("中文", 200), strings.Repeat("a", 1000) + " end"} {
+		var got strings.Builder
+		for rest := text; rest != ""; {
+			var chunk string
+			chunk, rest = nextChunk(rest, 50)
+			if len(chunk) > 100 || !utf8.ValidString(chunk) {
+				t.Fatalf("chunk of %d bytes, valid utf8 %v", len(chunk), utf8.ValidString(chunk))
+			}
+			got.WriteString(chunk)
+		}
+		if want := strings.ReplaceAll(text, " ", ""); strings.ReplaceAll(got.String(), " ", "") != want {
+			t.Errorf("got %d bytes back, want %d", got.Len(), len(want))
+		}
 	}
 }
 

@@ -90,16 +90,24 @@ func isCJK(r rune) bool {
 		r >= 0x20000 && r <= 0x2A6DF || r >= 0x2A700 && r <= 0x2CEAF || r >= 0x2F800 && r <= 0x2FA1F
 }
 
-// nextChunk cuts text at the first space behind n bytes, so words stay whole
+// nextChunk cuts text at the first space behind n bytes, so words stay whole. the library needs minutes
+// for a few kb without a space (encoded data, chinese with xlm-r) and cannot be stopped, so without a
+// space it is cut behind 2n bytes
 func nextChunk(text string, n int) (chunk, rest string) {
 	if len(text) <= n {
 		return text, ""
 	}
-	i := strings.IndexFunc(text[n:], unicode.IsSpace)
-	if i < 0 {
+	end := min(len(text), 2*n)
+	if i := strings.IndexFunc(text[n:end], unicode.IsSpace); i >= 0 {
+		return text[:n+i], strings.TrimLeftFunc(text[n+i:], unicode.IsSpace)
+	}
+	if end == len(text) {
 		return text, ""
 	}
-	return text[:n+i], strings.TrimLeftFunc(text[n+i:], unicode.IsSpace)
+	for end > n && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end], text[end:]
 }
 
 // truncatePair shortens the longer side first until both fit into limit tokens, the first one on a tie

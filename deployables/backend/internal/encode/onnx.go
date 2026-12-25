@@ -257,10 +257,10 @@ func (m *onnxModel) loadTokenizer(path string) error {
 	if seq := cfg.Normalizer.Sequence; len(seq) > 0 {
 		first = seq[0].Type
 	}
-	switch first {
-	case "BertNormalizer":
+	switch {
+	case cfg.Normalizer.Type == "BertNormalizer": // the settings are only read from a plain one
 		m.normalize = cfg.Normalizer.normalize
-	case "Precompiled":
+	case first == "Precompiled":
 		m.normalize = spmNormalize
 	}
 	if m.normalize != nil {
