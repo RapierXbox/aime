@@ -15,7 +15,7 @@ export default function DraftSync() {
     const sync = () => {
       if (document.visibilityState === "hidden" || !navigator.onLine) return;
       for (const a of accounts.data ?? [])
-        void syncDraftAccount(a.id).catch(() => {});
+        if (!a.signed_out) void syncDraftAccount(a.id).catch(() => {});
     };
     
     sync();

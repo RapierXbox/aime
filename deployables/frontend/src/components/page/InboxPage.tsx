@@ -13,6 +13,7 @@ import {
 } from "@/lib/mailFormat";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
+import { useRefreshWhileSyncing } from "@/lib/useRefreshWhileSyncing";
 import { Progress as ProgressBar } from "radix-ui";
 
 
@@ -46,6 +47,8 @@ const InboxPage: React.FC<{
 
     initialPageParam: 0,
   });
+
+  const syncing = useRefreshWhileSyncing(accountId);
 
   // load the next page once the bottom of the list scrolls into view
   const sentinel = React.useRef<HTMLDivElement>(null);
@@ -102,7 +105,8 @@ const InboxPage: React.FC<{
         <ListStatus
           pending={q.isPending || isFetchingNextPage}
           failed={q.isError}
-          empty={q.isSuccess && messages.length === 0}
+          // while a sync runs the strip above says what happens
+          empty={q.isSuccess && messages.length === 0 && !syncing}
           onRetry={() => void (q.isFetchNextPageError ? fetchNextPage() : q.refetch())}
         />
         <div ref={sentinel} />

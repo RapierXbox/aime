@@ -9,7 +9,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands, type BackupStatus } from "@/bindings";
 import { useAuthStore } from "@/lib/AuthStore";
-import { requestLogOut, useLogOutStore } from "@/lib/logOut";
+import { askAfterLogOut, requestLogOut, useLogOutStore } from "@/lib/logOut";
 import LogOutDialog from "./LogOutDialog";
 
 vi.mock("@/bindings", () => ({
@@ -34,7 +34,13 @@ const setStatus = (status: Partial<BackupStatus>) =>
   vi
     .mocked(commands.backupStatus)
     .mockResolvedValue(
-      ok({ enabled: true, activity: { kind: "Idle" }, copies: [], ...status }),
+      ok({
+        enabled: true,
+        unclaimed: false,
+        activity: { kind: "Idle" },
+        copies: [],
+        ...status,
+      }),
     );
 const click = async (name: string) =>
   fireEvent.click(await screen.findByRole("button", { name }));
@@ -160,4 +166,48 @@ it("changes nothing when cancelled", async () => {
   await click("Cancel");
   expect(commands.aimeLogOutEverywhere).not.toHaveBeenCalled();
   expect(commands.aimeLogOut).not.toHaveBeenCalled();
+});
+
+it("says that something may be left when it cannot be checked", async () => {
+  vi.mocked(commands.backupStatus).mockResolvedValue({
+    status: "error",
+    error: { kind: "Keyring" },
+  });
+  await requestLogOut("device");
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain("may be left");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(commands.aimeLogOut).not.toHaveBeenCalled();
+  await click("Log out");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(commands.aimeLogOut).toHaveBeenCalled();
+});
+
+it("asks after the account was deleted and removes only on a yes", async () => {
+  await askAfterLogOut("deleted");
+  await screen.findByText("Your account was deleted");
+  const remove = screen.getByRole("button", { name: "Remove" });
+  expect(remove.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(screen.getByRole("alert").textContent).toContain(
+    "deleted with the account",
+  );
+  await click("Remove");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(commands.backupRemoveLocal).toHaveBeenCalled();
+  expect(commands.aimeLogOut).not.toHaveBeenCalled();
+});
+
+it("keeps everything when told so after the device was removed", async () => {
+  await askAfterLogOut("removed");
+  await screen.findByText(/This device was removed/);
+  await click("Keep");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(commands.backupRemoveLocal).not.toHaveBeenCalled();
+});
+
+it("does not ask afterwards when nothing is left", async () => {
+  setStatus({ enabled: false, unclaimed: true });
+  await askAfterLogOut("removed");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

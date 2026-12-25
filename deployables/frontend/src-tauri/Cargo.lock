@@ -73,6 +73,7 @@ dependencies = [
  "gethostname",
  "google-gmail1",
  "hkdf",
+ "keyring",
  "log",
  "mail-builder",
  "mailparse",

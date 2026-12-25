@@ -230,9 +230,11 @@ export const MessageView: React.FC<{ accountId: string; message: Message }> =
               </Button>
             </div>
           ) : body === null ? (
-            // a skeleton row is listed but not hydrated yet: not an error
+            // a skeleton row is listed but not hydrated yet, it has no date. not an error
             <p className="text-sm text-muted-foreground">
-              This message is not downloaded yet. Sync the account to get it.
+              {q.data.internal_date === null
+                ? "This message is not downloaded yet. Sync the account to get it."
+                : "This message has no text."}
             </p>
           ) : body.mime_type === "text/html" ? (
             <EmailBodyFrame key={msgId} html={body.body} />

@@ -118,6 +118,8 @@ fn command_builder() -> Builder<tauri::Wry> {
             backup::backup_keep_new_key,
             backup::backup_enter_key,
             backup::backup_forget_key,
+            backup::backup_claim_key,
+            backup::backup_forget_old_key,
             backup::backup_remove_local,
             backup::backup_list,
             backup::backup_create,

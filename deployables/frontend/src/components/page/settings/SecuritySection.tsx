@@ -4,6 +4,7 @@ import AimeErrorText from "@/components/AimeErrorText";
 import { Button } from "@/components/ui/button";
 import { isPasswordLongEnough, MIN_PASSWORD_LENGTH } from "@/lib/aime";
 import { useAuthStore } from "@/lib/AuthStore";
+import { askAfterLogOut } from "@/lib/logOut";
 import { unwrap } from "@/lib/drafts";
 import { useAimeAction } from "@/lib/useAimeAction";
 import AimeGate from "./AimeGate";
@@ -82,7 +83,10 @@ const ChangePassword: React.FC = () => {
 const DeleteAccount: React.FC = () => {
   const [password, setPassword] = useState("");
   const deleteAccount = useAuthStore((state) => state.deleteAccount);
-  const remove = useAimeAction(() => deleteAccount(password));
+  const remove = useAimeAction(async () => {
+    await deleteAccount(password);
+    await askAfterLogOut("deleted");
+  });
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
