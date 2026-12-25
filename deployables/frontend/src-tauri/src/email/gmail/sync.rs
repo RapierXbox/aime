@@ -229,6 +229,7 @@ impl GmailClient {
                     completed: n,
                     out_of: Some(total.max(n)),
                 });
+                updates.report_message(format!("Loading mail {n} of {}", total.max(n)).into());
 
                 async move { Ok(()) }
             })

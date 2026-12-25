@@ -8,6 +8,7 @@
 //! the logins to google and aime, and the key itself.
 
 use std::{
+    collections::HashMap,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -31,7 +32,7 @@ use crate::{
         client::{AimeClient, SecretStore},
         AimeError,
     },
-    secret_store, DbPool, MIGRATOR,
+    secret_store, AppError, DbPool, MIGRATOR,
 };
 use blob::Meta;
 use files::{LocalCopy, WorkDir};
@@ -57,6 +58,8 @@ pub struct ServerBackups {
     /// the number the next upload has to be encrypted for
     pub next_version: i64,
     pub storage_used_bytes: i64,
+    /// for all backups together, not there if the server has no limit
+    pub storage_limit_bytes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +85,8 @@ pub struct NewBackup {
 /// Keeps blobs. The aime server does, and it is not trusted with anything but keeping them.
 #[async_trait]
 pub trait BackupServer: Send + Sync {
+    /// The account that is logged in, or was logged in last
+    async fn account(&self) -> Result<Option<i64>>;
     async fn list(&self) -> Result<ServerBackups>;
     async fn upload(&self, backup: &NewBackup, progress: OnProgress<'_>) -> Result<()>;
     async fn download(&self, id: i64, to: &Path, progress: OnProgress<'_>) -> Result<()>;
@@ -92,6 +97,10 @@ struct AimeServer(AppHandle);
 
 #[async_trait]
 impl BackupServer for AimeServer {
+    async fn account(&self) -> Result<Option<i64>> {
+        self.0.state::<AimeClient>().account_id().await
+    }
+
     async fn list(&self) -> Result<ServerBackups> {
         self.0.state::<AimeClient>().backups().await
     }
@@ -108,6 +117,43 @@ impl BackupServer for AimeServer {
 
     async fn delete(&self, id: i64) -> Result<()> {
         self.0.state::<AimeClient>().delete_backup(id).await
+    }
+}
+
+/// Where the backup keys are kept, one per aime account so that no account gets the key of another.
+/// Without an account: the one entry that older versions of the app used, for whoever was logged in.
+pub trait KeyStore: Send + Sync {
+    fn load(&self, account: Option<i64>) -> std::result::Result<Option<String>, AppError>;
+    fn save(&self, account: Option<i64>, words: &str) -> std::result::Result<(), AppError>;
+    fn delete(&self, account: Option<i64>) -> std::result::Result<(), AppError>;
+}
+
+struct KeyringKeys(AppHandle);
+
+impl KeyringKeys {
+    fn entry(&self, account: Option<i64>) -> aime::KeyringSecret {
+        let mut keyring_key = secret_store::fmt_aime_backup_keyring_user(&aime::api_url());
+        if let Some(account) = account {
+            keyring_key = format!("{keyring_key}#{account}");
+        }
+        aime::KeyringSecret {
+            app: self.0.clone(),
+            keyring_key,
+        }
+    }
+}
+
+impl KeyStore for KeyringKeys {
+    fn load(&self, account: Option<i64>) -> std::result::Result<Option<String>, AppError> {
+        self.entry(account).load()
+    }
+
+    fn save(&self, account: Option<i64>, words: &str) -> std::result::Result<(), AppError> {
+        self.entry(account).save(words)
+    }
+
+    fn delete(&self, account: Option<i64>) -> std::result::Result<(), AppError> {
+        self.entry(account).delete()
     }
 }
 
@@ -138,8 +184,10 @@ pub enum BackupStep {
 
 #[derive(Debug, Serialize, Type)]
 pub struct BackupStatus {
-    /// this device has a key
+    /// this device has a key for the account
     enabled: bool,
+    /// a key of an older version of the app is here, not tied to an account yet
+    unclaimed: bool,
     activity: BackupActivity,
     copies: Vec<LocalCopy>,
 }
@@ -150,6 +198,9 @@ pub struct BackupList {
     backups: Vec<Backup>,
     #[specta(type = Number)]
     storage_used_bytes: i64,
+    /// null if there is no limit
+    #[specta(type = Option<Number>)]
+    storage_limit_bytes: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -209,9 +260,8 @@ fn schema() -> i64 {
 
 #[derive(Default)]
 struct Keys {
-    /// false until the store was read once, so a failed read is tried again
-    loaded: bool,
-    key: Option<BackupKey>,
+    /// what was read from the store, a failed read is tried again
+    read: HashMap<Option<i64>, Option<BackupKey>>,
     /// shown to the user, who did not confirm yet that it is written down
     new: Option<BackupKey>,
 }
@@ -221,7 +271,7 @@ pub struct Backups {
     /// for the copies of the database
     dir: PathBuf,
     server: Box<dyn BackupServer>,
-    store: Box<dyn SecretStore>,
+    store: Box<dyn KeyStore>,
     on_change: Box<dyn Fn(BackupActivity) + Send + Sync>,
     activity: Mutex<BackupActivity>,
     keys: Mutex<Keys>,
@@ -233,7 +283,7 @@ impl Backups {
         db: DbPool,
         dir: PathBuf,
         server: Box<dyn BackupServer>,
-        store: Box<dyn SecretStore>,
+        store: Box<dyn KeyStore>,
         on_change: Box<dyn Fn(BackupActivity) + Send + Sync>,
         failed: Option<AimeError>,
     ) -> Self {
@@ -251,41 +301,115 @@ impl Backups {
         }
     }
 
-    pub fn status(&self) -> Result<BackupStatus> {
+    /// Works without the server, only the key of an older version needs it to find its account
+    pub async fn status(&self) -> Result<BackupStatus> {
+        // not knowing the account must not hide the copies
+        let account = self.server.account().await.ok().flatten();
+        let key = match account {
+            Some(account) => self.key(account).await?,
+            None => None,
+        };
         Ok(BackupStatus {
-            enabled: self.key()?.is_some(),
+            enabled: key.is_some(),
+            unclaimed: key.is_none() && self.read(None)?.is_some(),
             activity: self.activity.lock().unwrap().clone(),
             copies: files::copies(&self.dir)?,
         })
     }
 
-    fn key(&self) -> Result<Option<BackupKey>> {
-        let mut keys = self.keys.lock().unwrap();
-        if !keys.loaded {
-            let words = self.store.load().map_err(|_| AimeError::Keyring)?;
-            keys.key = match words.map(Zeroizing::new) {
-                // never treat it as if there was none, a new key would take its place
-                Some(words) => Some(BackupKey::from_words(&words).ok_or(AimeError::Keyring)?),
-                None => None,
-            };
-            keys.loaded = true;
-        }
-        Ok(keys.key.clone())
+    async fn account(&self) -> Result<i64> {
+        self.server.account().await?.ok_or(AimeError::LoggedOut)
     }
 
-    fn save_key(&self, key: BackupKey) -> Result<()> {
-        if let Some(current) = self.key()? {
-            return match current == key {
-                true => Ok(()),
-                false => Err(AimeError::BackupKeyExists),
-            };
+    /// An entry of the store
+    fn read(&self, account: Option<i64>) -> Result<Option<BackupKey>> {
+        self.read_into(&mut self.keys.lock().unwrap(), account)
+    }
+
+    fn read_into(&self, keys: &mut Keys, account: Option<i64>) -> Result<Option<BackupKey>> {
+        if let Some(key) = keys.read.get(&account) {
+            return Ok(key.clone());
         }
+        let words = self.store.load(account).map_err(|_| AimeError::Keyring)?;
+        let key = match words.map(Zeroizing::new) {
+            // never treat it as if there was none, a new key would take its place
+            Some(words) => Some(BackupKey::from_words(&words).ok_or(AimeError::Keyring)?),
+            None => None,
+        };
+        keys.read.insert(account, key.clone());
+        Ok(key)
+    }
+
+    /// The key of the account. A key of an older version of the app belongs to it for sure if the
+    /// account has a backup that was made with it, otherwise the user has to say so (`claim_key`).
+    async fn key(&self, account: i64) -> Result<Option<BackupKey>> {
+        if let Some(key) = self.read(Some(account))? {
+            return Ok(Some(key));
+        }
+        let Some(old) = self.read(None)? else {
+            return Ok(None);
+        };
+        let Ok(list) = self.server.list().await else {
+            return Ok(None);
+        };
+        if !list.backups.iter().any(|it| it.meta["key_id"] == old.id()) {
+            return Ok(None);
+        }
+        match self.save_key(account, old.clone()) {
+            Ok(()) => Ok(Some(old)),
+            // the user turned on another key in the meantime
+            Err(AimeError::BackupKeyExists) => self.read(Some(account)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Stores the key for the account. The entry of an older version with the same key goes then.
+    fn save_key(&self, account: i64, key: BackupKey) -> Result<()> {
+        // one lock for the check and the write, so that no other key gets in between
         let mut keys = self.keys.lock().unwrap();
+        if let Some(current) = self.read_into(&mut keys, Some(account))? {
+            if current != key {
+                return Err(AimeError::BackupKeyExists);
+            }
+        }
+        let old = self.read_into(&mut keys, None)?;
+        // what the store has from here on is not known until it was read back
+        keys.read.remove(&Some(account));
         self.store
-            .save(&key.words())
+            .save(Some(account), &key.words())
             .map_err(|_| AimeError::Keyring)?;
-        keys.key = Some(key);
+        // read back before the only other place of the key is deleted
+        let stored = self
+            .store
+            .load(Some(account))
+            .map_err(|_| AimeError::Keyring)?
+            .map(Zeroizing::new)
+            .and_then(|words| BackupKey::from_words(&words));
+        if stored.as_ref() != Some(&key) {
+            return Err(AimeError::Keyring);
+        }
+        keys.read.insert(Some(account), Some(key.clone()));
         keys.new = None;
+        if old == Some(key) {
+            match self.store.delete(None) {
+                Ok(()) => drop(keys.read.insert(None, None)),
+                Err(_) => warn!("could not delete the old entry of the backup key"),
+            }
+        }
+        Ok(())
+    }
+
+    /// The user says that the key of an older version belongs to this account
+    pub async fn claim_key(&self) -> Result<()> {
+        let old = self.read(None)?.ok_or(AimeError::BackupKeyMissing)?;
+        self.enter_key(&old.words()).await
+    }
+
+    /// Deletes the key of an older version that no account has claimed
+    pub fn forget_old_key(&self) -> Result<()> {
+        let mut keys = self.keys.lock().unwrap();
+        self.store.delete(None).map_err(|_| AimeError::Keyring)?;
+        keys.read.insert(None, None);
         Ok(())
     }
 
@@ -301,32 +425,47 @@ impl Backups {
         })
     }
 
-    pub fn keep_new_key(&self) -> Result<()> {
+    pub async fn keep_new_key(&self) -> Result<()> {
+        let account = self.account().await?;
         let key = self.keys.lock().unwrap().new.clone();
-        self.save_key(key.ok_or(AimeError::BackupKeyMissing)?)
+        self.save_key(account, key.ok_or(AimeError::BackupKeyMissing)?)
     }
 
     /// Takes the key of another device, if it is the one that the backups were made with
     pub async fn enter_key(&self, words: &str) -> Result<()> {
         let key = BackupKey::from_words(words).ok_or(AimeError::InvalidBackupKey)?;
+        let account = self.account().await?;
         let backups = self.server.list().await?.backups;
         let fits = |it: &ServerBackup| it.meta["key_id"] == key.id();
         if !backups.is_empty() && !backups.iter().any(fits) {
             return Err(AimeError::WrongBackupKey);
         }
-        self.save_key(key)
+        self.save_key(account, key)
     }
 
-    pub fn forget_key(&self) -> Result<()> {
+    pub async fn forget_key(&self) -> Result<()> {
+        let account = self.account().await?;
         let mut keys = self.keys.lock().unwrap();
-        self.store.delete().map_err(|_| AimeError::Keyring)?;
-        keys.key = None;
-        keys.loaded = true;
+        // the same key can still be in the old entry, the account would get it back from there
+        if let (Ok(Some(key)), Ok(Some(old))) = (
+            self.read_into(&mut keys, Some(account)),
+            self.read_into(&mut keys, None),
+        ) {
+            if key == old {
+                self.store.delete(None).map_err(|_| AimeError::Keyring)?;
+                keys.read.insert(None, None);
+            }
+        }
+        self.store
+            .delete(Some(account))
+            .map_err(|_| AimeError::Keyring)?;
+        keys.read.insert(Some(account), None);
         Ok(())
     }
 
-    /// The key and every copy, for somebody who leaves this computer. The mail in use stays.
-    pub fn remove_local(&self) -> Result<()> {
+    /// The key of the account and every copy, for somebody who leaves this computer. The mail in use
+    /// stays, and so does a key that no account has claimed.
+    pub async fn remove_local(&self) -> Result<()> {
         if matches!(
             *self.activity.lock().unwrap(),
             BackupActivity::Running { .. }
@@ -339,11 +478,14 @@ impl Backups {
         }
         // what a restore that was cut off has left, not encrypted either
         WorkDir::new(&self.dir).map(drop)?;
-        self.forget_key()
+        match self.server.account().await? {
+            Some(_) => self.forget_key().await,
+            None => Ok(()),
+        }
     }
 
     pub async fn list(&self) -> Result<BackupList> {
-        let key = self.key()?;
+        let key = self.key(self.account().await?).await?;
         let list = self.server.list().await?;
         let backups = list.backups.iter().map(|it| {
             let meta = it.problem(key.as_ref());
@@ -360,6 +502,7 @@ impl Backups {
         Ok(BackupList {
             backups: backups.collect(),
             storage_used_bytes: list.storage_used_bytes,
+            storage_limit_bytes: list.storage_limit_bytes,
         })
     }
 
@@ -373,7 +516,11 @@ impl Backups {
     }
 
     async fn upload_snapshot(self: &Arc<Self>) -> Result<()> {
-        let key = self.key()?.ok_or(AimeError::BackupKeyMissing)?;
+        let account = self.account().await?;
+        let key = self
+            .key(account)
+            .await?
+            .ok_or(AimeError::BackupKeyMissing)?;
         // first, so that a missing connection or login shows at once
         let version = self.server.list().await?.next_version;
 
@@ -417,7 +564,11 @@ impl Backups {
     }
 
     async fn download_copy(self: &Arc<Self>, id: i64) -> Result<()> {
-        let key = self.key()?.ok_or(AimeError::BackupKeyMissing)?;
+        let account = self.account().await?;
+        let key = self
+            .key(account)
+            .await?
+            .ok_or(AimeError::BackupKeyMissing)?;
         let list = self.server.list().await?.backups;
         let backup = list
             .into_iter()
@@ -552,10 +703,7 @@ pub fn setup(app: &App, dir: PathBuf, failed: Option<AimeError>) {
             .inspect_err(|e| warn!("failed to emit the state of the backup: {e:?}"))
             .ok();
     };
-    let store = aime::KeyringSecret {
-        app: app.handle().clone(),
-        keyring_key: secret_store::fmt_aime_backup_keyring_user(&aime::api_url()),
-    };
+    let store = KeyringKeys(app.handle().clone());
     app.manage(Arc::new(Backups::new(
         app.state::<DbPool>().inner().clone(),
         dir,
@@ -570,7 +718,7 @@ pub fn setup(app: &App, dir: PathBuf, failed: Option<AimeError>) {
 #[specta::specta]
 /// what is known on this device, does not need the server
 pub async fn backup_status(backups: State<'_, Arc<Backups>>) -> Result<BackupStatus> {
-    backups.status()
+    backups.status().await
 }
 
 #[tauri::command]
@@ -584,7 +732,7 @@ pub async fn backup_new_key(backups: State<'_, Arc<Backups>>) -> Result<NewBacku
 #[specta::specta]
 /// turns the backup on with the key that was shown last
 pub async fn backup_keep_new_key(backups: State<'_, Arc<Backups>>) -> Result<()> {
-    backups.keep_new_key()
+    backups.keep_new_key().await
 }
 
 #[tauri::command]
@@ -598,14 +746,28 @@ pub async fn backup_enter_key(words: String, backups: State<'_, Arc<Backups>>) -
 #[specta::specta]
 /// turns the backup off, without the words nobody can open the backups after that
 pub async fn backup_forget_key(backups: State<'_, Arc<Backups>>) -> Result<()> {
-    backups.forget_key()
+    backups.forget_key().await
+}
+
+#[tauri::command]
+#[specta::specta]
+/// uses the key of an older version of the app for this account
+pub async fn backup_claim_key(backups: State<'_, Arc<Backups>>) -> Result<()> {
+    backups.claim_key().await
+}
+
+#[tauri::command]
+#[specta::specta]
+/// deletes the key of an older version of the app
+pub async fn backup_forget_old_key(backups: State<'_, Arc<Backups>>) -> Result<()> {
+    backups.forget_old_key()
 }
 
 #[tauri::command]
 #[specta::specta]
 /// deletes the key and all copies on this device, the backups on the server stay
 pub async fn backup_remove_local(backups: State<'_, Arc<Backups>>) -> Result<()> {
-    backups.remove_local()
+    backups.remove_local().await
 }
 
 #[tauri::command]

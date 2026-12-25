@@ -8,12 +8,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// kindStartCredits is the one event that is not a usage: its cost is negative, so that the balance of an
-// account is always its events added up. UsageSummary leaves it out
-const kindStartCredits = "start_credits"
+// credits an account got: at the start, or from the operator by hand (see the readme). these events are not
+// a usage: their cost is negative, so that the balance of an account is always its events added up, minus what
+// is on hold (see llm.go). UsageSummary leaves them out
+const (
+	kindStartCredits = "start_credits"
+	kindCredits      = "credits"
+)
 
 type UsageEvent struct {
-	Kind             string // embed | rerank | storage | start_credits
+	Kind             string // embed | rerank | storage | llm | start_credits | credits
 	Model            string
 	Backend          string
 	Quantity         int64
@@ -101,10 +105,10 @@ func (s *Store) UsageSummary(ctx context.Context, accountID int64, since time.Ti
 	rows, err := s.pool.Query(ctx,
 		`SELECT kind, model, unit, count(*), sum(quantity), sum(cost_microcredits)
 		 FROM usage_events
-		 WHERE account_id = $1 AND created_at >= $2 AND kind <> $3
+		 WHERE account_id = $1 AND created_at >= $2 AND kind NOT IN ($3, $4)
 		 GROUP BY kind, model, unit
 		 ORDER BY kind, model, unit`,
-		accountID, since, kindStartCredits,
+		accountID, since, kindStartCredits, kindCredits,
 	)
 	if err != nil {
 		return nil, err

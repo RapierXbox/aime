@@ -868,6 +868,27 @@ async fn deleting_the_account_needs_the_password() {
     assert_eq!(client.auth(), Ok(LOGGED_OUT));
 }
 
+/// The backup keys are kept per account, also asked for after the login is gone
+#[tokio::test]
+async fn the_account_of_the_device_is_still_known_after_it_ended() {
+    let server = Server::start().await;
+    let store = MemoryStore::default();
+    let first = client(&server.url, &store);
+    assert_eq!(first.account_id().await, Ok(None));
+    first.log_in(password_login(), "laptop").await.unwrap();
+
+    // as an older version of the app stored the device
+    let mut device: Value =
+        serde_json::from_str(store.device.lock().unwrap().as_ref().unwrap()).unwrap();
+    device.as_object_mut().unwrap().remove("account_id");
+    *store.device.lock().unwrap() = Some(device.to_string());
+    let restarted = client(&server.url, &store);
+    assert_eq!(restarted.account_id().await, Ok(Some(1)));
+
+    assert_eq!(restarted.delete_account(PASSWORD).await, Ok(()));
+    assert_eq!(restarted.account_id().await, Ok(Some(1)));
+}
+
 #[tokio::test]
 async fn texts_are_embedded() {
     let server = Server::start().await;
@@ -1109,6 +1130,11 @@ async fn a_refused_upload_says_why() {
             409,
             "backup limit reached, delete one first",
             AimeError::BackupLimit,
+        ),
+        (
+            409,
+            "backup limit of 5 GB per account reached, delete one first",
+            AimeError::AccountFull,
         ),
         (
             409,

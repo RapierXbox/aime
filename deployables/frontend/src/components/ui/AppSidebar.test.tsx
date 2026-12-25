@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands } from "@/bindings";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { useNavigationStore } from "@/lib/NavigationStore";
 import { AppSidebar } from "./AppSidebar";
 
 vi.mock("@/bindings", () => ({ commands: { emailListAccounts: vi.fn() } }));
@@ -33,6 +40,17 @@ describe("AppSidebar", () => {
     show();
     await screen.findByText("No mail account yet");
     expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+  });
+
+  it("keeps an account without a login and leads to signing in again", async () => {
+    vi.mocked(commands.emailListAccounts).mockResolvedValue({
+      status: "ok",
+      data: [{ id: "1", name: "a@x.de", signed_out: true }],
+    });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /sign in again/ }));
+    expect(useNavigationStore.getState().settings).toBe("account");
+    expect(screen.getByText("a@x.de")).toBeTruthy();
   });
 
   it("says when the accounts cannot be loaded", async () => {

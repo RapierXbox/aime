@@ -7,6 +7,8 @@ deployables/frontend/.env
 models/
 # local backup blobs
 backups/
+# database dumps of a local run with the edge profile
+db-dumps/
 
 # for now :)
 docs/

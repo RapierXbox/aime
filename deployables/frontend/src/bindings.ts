@@ -97,6 +97,10 @@ export const commands = {
 	backupEnterKey: (words: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_enter_key", { words })),
 	/**  turns the backup off, without the words nobody can open the backups after that */
 	backupForgetKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_key")),
+	/**  uses the key of an older version of the app for this account */
+	backupClaimKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_claim_key")),
+	/**  deletes the key of an older version of the app */
+	backupForgetOldKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_old_key")),
 	/**  deletes the key and all copies on this device, the backups on the server stay */
 	backupRemoveLocal: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_remove_local")),
 	backupList: () => typedError<BackupList, AimeError>(__TAURI_INVOKE("backup_list")),
@@ -145,7 +149,7 @@ export type AimeDevice = {
 
 export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "PasskeyRefused" } | { kind: "Browser" } | { kind: "BrowserTimeout" } | { kind: "Cancelled" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
 /**  the server found the input invalid and says why */
-{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "IndexRebuilding" } | { kind: "Database" } | { kind: "Disk" } | { kind: "BackupKeyMissing" } | { kind: "BackupKeyExists" } | { kind: "InvalidBackupKey" } | { kind: "WrongBackupKey" } | { kind: "BackupRunning" } | { kind: "BackupLimit" } | { kind: "BackupConflict" } | { kind: "BackupGone" } | { kind: "BackupTooBig" } | { kind: "ServerFull" } | { kind: "BackupDamaged" } | { kind: "BackupTooNew" };
+{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "IndexRebuilding" } | { kind: "Database" } | { kind: "Disk" } | { kind: "BackupKeyMissing" } | { kind: "BackupKeyExists" } | { kind: "InvalidBackupKey" } | { kind: "WrongBackupKey" } | { kind: "BackupRunning" } | { kind: "BackupLimit" } | { kind: "AccountFull" } | { kind: "BackupConflict" } | { kind: "BackupGone" } | { kind: "BackupTooBig" } | { kind: "ServerFull" } | { kind: "BackupDamaged" } | { kind: "BackupTooNew" };
 
 export type AimePasskey = {
 	id: number,
@@ -199,6 +203,8 @@ export type BackupList = {
 	/**  newest first */
 	backups: Backup[],
 	storage_used_bytes: number,
+	/**  null if there is no limit */
+	storage_limit_bytes: number | null,
 };
 
 export type BackupProblem = "NoKey" | "OtherKey" | 
@@ -206,8 +212,10 @@ export type BackupProblem = "NoKey" | "OtherKey" |
 "TooNew";
 
 export type BackupStatus = {
-	/**  this device has a key */
+	/**  this device has a key for the account */
 	enabled: boolean,
+	/**  a key of an older version of the app is here, not tied to an account yet */
+	unclaimed: boolean,
 	activity: BackupActivity,
 	copies: LocalCopy[],
 };
@@ -291,6 +299,8 @@ export type IoError = "NotFound" | "PermissionDenied" | "AlreadyExists" | "Conne
 export type ListEmailEntry = {
 	id: string,
 	name: string,
+	/**  the stored login could not be read at the start, only what is stored here can be shown */
+	signed_out: boolean,
 };
 
 export type ListMessages = {

@@ -28,6 +28,8 @@ log = "0.4"
 tauri = { version = "2.11.2", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-keyring = "0.1.0"
+# the one the plugin uses, to tell a missing entry from a keyring that does not work
+keyring = "3.6"
 google-gmail1 = "7.0.0"
 open = "5.3.5"
 rust-argon2 = "3.0.0"

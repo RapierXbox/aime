@@ -104,9 +104,16 @@ func main() {
 	}
 	go runBackupSweep(ctx, store, blobDir, config.BackupTimeout, m, logger)
 
+	if config.LLM != nil {
+		logger.Info("chat calls are on", "models", len(config.LLM.Models), "account_day_credits", config.LLM.AccountDayCredits, "day_credits", config.LLM.DayCredits, "month_credits", config.LLM.MonthCredits)
+	}
 	api := httpapi.New(config, store, logger, m, encoder, ledger, blobDir)
+	if config.LLM != nil {
+		go runProfileSweep(ctx, api)
+	}
 
-	// both end a request that is still being worked on, so they must not undercut the model
+	// both end a request that is still being worked on, so they must not undercut the model.
+	// backups and chat calls take longer and set their own
 	ioTimeout := max(60*time.Second, config.InferTimeout+30*time.Second)
 	srv := &http.Server{
 		Addr:              config.HTTPAddr,
@@ -156,10 +163,27 @@ func runJanitor(ctx context.Context, st *store.Store, m *metrics.Metrics, logger
 			m.AddPurged("passkey_flows", purged.PasskeyFlows)
 			logger.Info("janitor purged expired rows", "challanges", purged.Challenges, "enrollment_tokens", purged.EnrollmentTokens, "sessions", purged.Sessions, "passkey_flows", purged.PasskeyFlows)
 		}
-		if counts, err := st.TableCounts(purgeCtx); err != nil && ctx.Err() == nil {
-			logger.Error("table counts failed", "error", err)
-		} else if err == nil {
+		holds, cost, released, holdsErr := st.SettleLostHolds(purgeCtx)
+		if holdsErr != nil && ctx.Err() == nil {
+			logger.Error("settling lost chat calls failed", "error", holdsErr)
+		}
+		if holds > 0 { // some may be booked even if others failed
+			m.AddPurged("llm_holds", holds)
+			m.AddCharged("llm", cost)
+			logger.Warn("chat calls were lost in a crash or restart, their holds are booked in full", "calls", holds, "microcredits", cost)
+		}
+		if released > 0 {
+			m.AddPurged("llm_holds", released)
+			logger.Warn("chat calls were lost before they were sent, their holds are given back", "calls", released)
+		}
+		counts, countErr := st.TableCounts(purgeCtx)
+		if countErr != nil && ctx.Err() == nil {
+			logger.Error("table counts failed", "error", countErr)
+		} else if countErr == nil {
 			m.SetTableCounts(metrics.TableCounts(counts))
+		}
+		if err == nil && holdsErr == nil && countErr == nil {
+			m.JobSucceeded(metrics.JobJanitor)
 		}
 		cancel()
 		select {
@@ -184,6 +208,24 @@ func runStorageBilling(ctx context.Context, ledger *billing.Ledger, m *metrics.M
 		} else if rep.Accounts > 0 {
 			logger.Info("storage billing pass", "accounts", rep.Accounts, "microcredits", rep.Microcredits)
 		}
+		if err == nil {
+			m.JobSucceeded(metrics.JobStorageBilling)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runProfileSweep(ctx context.Context, api *httpapi.Server) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	for {
+		sweepCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		api.SweepProfiles(sweepCtx)
+		cancel()
 		select {
 		case <-ctx.Done():
 			return
@@ -235,5 +277,8 @@ func sweepBackups(ctx context.Context, st *store.Store, dir *blobs.Dir, minAge t
 	if res.Files > 0 {
 		m.AddSwept(res.Files, res.Bytes)
 		logger.Info("backup sweep removed orphans", "files", res.Files, "bytes", res.Bytes)
+	}
+	if err == nil && orphans == 0 {
+		m.JobSucceeded(metrics.JobBackupSweep)
 	}
 }

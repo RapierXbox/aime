@@ -28,6 +28,11 @@ type Metrics struct {
 	inferTokens    *prometheus.CounterVec   // kind
 	inferBatch     *prometheus.HistogramVec // kind
 
+	// chat calls that go to a language model
+	llmDuration *prometheus.HistogramVec // model, outcome
+	llmTokens   *prometheus.CounterVec   // model, type
+	llmInflight prometheus.Gauge
+
 	// billing
 	billingCharged  *prometheus.CounterVec // kind
 	billingRejected *prometheus.CounterVec // kind
@@ -36,6 +41,7 @@ type Metrics struct {
 	// auth + background loops
 	authEvents          *prometheus.CounterVec // event
 	janitorPurged       *prometheus.CounterVec // table
+	jobLastSuccess      *prometheus.GaugeVec   // job
 	storageBillAccounts prometheus.Counter
 	storageBillCredits  prometheus.Counter
 
@@ -53,6 +59,7 @@ var (
 	bytesBuckets = prometheus.ExponentialBuckets(256, 4, 12) // 256B .. 1GiB
 	batchBuckets = []float64{1, 2, 4, 8, 16, 32, 64}
 	inferBuckets = []float64{.01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30}
+	llmBuckets   = []float64{.5, 1, 2.5, 5, 10, 20, 40, 80, 160, 320, 640}
 )
 
 func New() *Metrics {
@@ -79,12 +86,20 @@ func New() *Metrics {
 	m.inferTokens = counter("infer", "tokens_total", "input tokens processed", "kind")
 	m.inferBatch = hist("infer", "batch_size", "texts per request", batchBuckets, "kind")
 
+	m.llmDuration = hist("llm", "duration_seconds", "wall time of one chat call until the whole answer was there", llmBuckets, "model", "outcome")
+	m.llmTokens = counter("llm", "tokens_total", "tokens booked, to compare with the bill of the backend", "model", "type")
+	m.llmInflight = gauge("llm", "inflight", "chat calls running right now")
+
 	m.billingCharged = counter("billing", "charged_microcredits_total", "microcredits booked", "kind")
 	m.billingRejected = counter("billing", "rejected_total", "requests refused with 402", "kind")
 	m.billingFailed = counter("billing", "charge_failures_total", "served but not booked because the ledger write failed", "kind")
 
 	m.authEvents = counter("auth", "events_total", "auth flow events", "event")
 	m.janitorPurged = counter("janitor", "purged_total", "expired rows deleted", "table")
+	m.jobLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "aime", Subsystem: "job", Name: "last_success_timestamp_seconds", Help: "when a background job last went through without an error, the start of the server before that"}, []string{"job"})
+	for _, job := range []string{JobJanitor, JobStorageBilling, JobBackupSweep} {
+		m.JobSucceeded(job)
+	}
 	m.storageBillAccounts = prometheus.NewCounter(prometheus.CounterOpts{Namespace: "aime", Subsystem: "storage_billing", Name: "accounts_total", Help: "accounts processed by the storage biller"})
 	m.storageBillCredits = prometheus.NewCounter(prometheus.CounterOpts{Namespace: "aime", Subsystem: "storage_billing", Name: "microcredits_total", Help: "microcredits charged for storage"})
 
@@ -104,8 +119,9 @@ func New() *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.httpDuration, m.httpInflight, m.httpReqBytes, m.httpResBytes, m.rateLimited,
 		m.inferDuration, m.inferQueueWait, m.inferInflight, m.inferTokens, m.inferBatch,
+		m.llmDuration, m.llmTokens, m.llmInflight,
 		m.billingCharged, m.billingRejected, m.billingFailed,
-		m.authEvents, m.janitorPurged, m.storageBillAccounts, m.storageBillCredits,
+		m.authEvents, m.janitorPurged, m.jobLastSuccess, m.storageBillAccounts, m.storageBillCredits,
 		m.backupOps, m.backupBytes, m.backupSweptFiles, m.backupSweptBytes,
 		m.accounts, m.devices, m.sessions, m.backups, m.backupBytesStored,
 	)
@@ -148,6 +164,22 @@ func (m *Metrics) ObserveBatch(kind string, texts, tokens int) {
 	m.inferTokens.WithLabelValues(kind).Add(float64(tokens))
 }
 
+// --- chat calls ---
+
+// model is our own name from the settings. outcome: ok | busy | rejected | unavailable | failed | timeout
+func (m *Metrics) ObserveLLM(model, outcome string, d time.Duration) {
+	m.llmDuration.WithLabelValues(model, outcome).Observe(d.Seconds())
+}
+
+func (m *Metrics) LLMInflight(delta int) { m.llmInflight.Add(float64(delta)) }
+
+func (m *Metrics) AddLLMTokens(model string, input, output, cacheRead, cacheWrite int64) {
+	m.llmTokens.WithLabelValues(model, "input").Add(float64(input))
+	m.llmTokens.WithLabelValues(model, "output").Add(float64(output))
+	m.llmTokens.WithLabelValues(model, "cache_read").Add(float64(cacheRead))
+	m.llmTokens.WithLabelValues(model, "cache_write").Add(float64(cacheWrite))
+}
+
 // --- billing ---
 
 func (m *Metrics) AddCharged(kind string, microcredits int64) {
@@ -170,6 +202,15 @@ func (m *Metrics) IncAuth(event string) { m.authEvents.WithLabelValues(event).In
 func (m *Metrics) AddPurged(table string, n int64) {
 	m.janitorPurged.WithLabelValues(table).Add(float64(n))
 }
+
+// jobs that run on their own, nobody notices when one of them stops working
+const (
+	JobJanitor        = "janitor"
+	JobStorageBilling = "storage_billing"
+	JobBackupSweep    = "backup_sweep"
+)
+
+func (m *Metrics) JobSucceeded(job string) { m.jobLastSuccess.WithLabelValues(job).SetToCurrentTime() }
 
 // --- backups ---
 

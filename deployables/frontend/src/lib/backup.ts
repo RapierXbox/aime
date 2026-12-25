@@ -14,10 +14,17 @@ export const useBackupStatus = () =>
 export const formatUnixTime = (seconds: number) =>
   new Date(seconds * 1000).toLocaleString();
 
-const megabytes = new Intl.NumberFormat(undefined, {
-  style: "unit",
-  unit: "megabyte",
-  maximumFractionDigits: 1,
-});
+const inUnit = (unit: string) =>
+  new Intl.NumberFormat(undefined, {
+    style: "unit",
+    unit,
+    maximumFractionDigits: 1,
+  });
+const megabytes = inUnit("megabyte");
+const gigabytes = inUnit("gigabyte");
 
-export const formatSize = (bytes: number) => megabytes.format(bytes / 1e6);
+// counted in 1024 like the limit of the server, its 5 GiB are "5 GB" in its errors and the readme
+export const formatSize = (bytes: number) =>
+  bytes < 2 ** 30
+    ? megabytes.format(bytes / 2 ** 20)
+    : gigabytes.format(bytes / 2 ** 30);

@@ -89,6 +89,8 @@ export function aimeErrorMessage(
       return "Another backup or restore is still running.";
     case "BackupLimit":
       return "Your account cannot hold more backups. Delete an old one first.";
+    case "AccountFull":
+      return "There was not enough space left in your account. Delete an older backup, then back up again.";
     case "BackupConflict":
       return "Another device made a backup at the same time. Try again.";
     case "BackupGone":

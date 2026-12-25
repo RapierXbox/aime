@@ -26,6 +26,14 @@
 		Referrer-Policy no-referrer
 	}
 
+	# one address for the backend, whatever came in: of whoever connects, or what a trusted proxy says. it
+	# relies on that (TRUST_PROXY=true). caddy skips what it cannot read in the header, like ipv6 in brackets,
+	# and takes the one before, which the client may have made up. so the header only counts when all of it
+	# is readable, else it is the address of the proxy
+	vars client_address {remote_host}
+	@readable vars_regexp {header.X-Forwarded-For} `^\s*([0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]{1,5})?|[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7}(\.[0-9]{1,3}){0,3})(\s*,\s*([0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]{1,5})?|[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7}(\.[0-9]{1,3}){0,3}))*\s*$`
+	vars @readable client_address {client_ip}
+
 	# backups are raw blobs, the only route allowed to be big; must come before @api
 	@backups path /v1/backups /v1/backups/*
 	handle @backups {
@@ -34,7 +42,7 @@
 		}
 		header Cache-Control no-store
 		reverse_proxy backend:8080 {
-			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-For {vars.client_address}
 			flush_interval -1
 		}
 	}
@@ -47,9 +55,7 @@
 		}
 		header Cache-Control no-store
 		reverse_proxy backend:8080 {
-			# one address, whatever came in: of whoever connects, or what a trusted proxy says.
-			# the backend relies on it (TRUST_PROXY=true)
-			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-For {vars.client_address}
 			health_uri /readyz
 			health_interval 15s
 		}

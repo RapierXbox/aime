@@ -27,6 +27,8 @@ vi.mock("@/bindings", () => ({
     backupKeepNewKey: vi.fn(),
     backupEnterKey: vi.fn(),
     backupForgetKey: vi.fn(),
+    backupClaimKey: vi.fn(),
+    backupForgetOldKey: vi.fn(),
     backupList: vi.fn(),
     backupCreate: vi.fn(),
     backupRestore: vi.fn(),
@@ -51,7 +53,13 @@ const setStatus = (status: Partial<BackupStatus>) =>
   vi
     .mocked(commands.backupStatus)
     .mockResolvedValue(
-      ok({ enabled: false, activity: { kind: "Idle" }, copies: [], ...status }),
+      ok({
+        enabled: false,
+        unclaimed: false,
+        activity: { kind: "Idle" },
+        copies: [],
+        ...status,
+      }),
     );
 const setBackups = (...backups: Partial<Backup>[]) =>
   vi.mocked(commands.backupList).mockResolvedValue(
@@ -64,6 +72,7 @@ const setBackups = (...backups: Partial<Backup>[]) =>
         ...backup,
       })),
       storage_used_bytes: 2_500_000 * backups.length,
+      storage_limit_bytes: 5 * 2 ** 30,
     }),
   );
 
@@ -187,6 +196,7 @@ it("says why a backup did not work", async () => {
   for (const [error, message] of [
     [{ kind: "OutOfCredits" }, /no credits/],
     [{ kind: "BackupLimit" }, /Delete an old one first/],
+    [{ kind: "AccountFull" }, /Delete an older backup, then back up again/],
     [{ kind: "BackupTooBig" }, /larger than the aime server allows/],
     [{ kind: "ServerFull" }, /no space left/],
     [{ kind: "RateLimited", retry_after_secs: 30 }, /in 30s/],
@@ -212,6 +222,36 @@ it("offers only backups that this device can open", async () => {
 
   await click("Download");
   expect(commands.backupRestore).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+it("asks another question before the only usable backup is deleted", async () => {
+  setStatus({ enabled: true });
+  setBackups({}, { problem: "OtherKey" });
+  show();
+  const [only, other] = await screen.findAllByRole("button", {
+    name: "Delete",
+  });
+  expect(screen.getByText(/4[.,]8 MB of 5 GB used/)).toBeTruthy();
+
+  fireEvent.click(other);
+  expect(screen.queryByText(/the only backup/)).toBeNull();
+  fireEvent.click(only);
+  expect(screen.getByText(/the only backup/)).toBeTruthy();
+  expect(commands.backupDelete).not.toHaveBeenCalled();
+});
+
+it("shows the space without a limit when there is none", async () => {
+  vi.mocked(commands.backupList).mockResolvedValue(
+    ok({
+      backups: [
+        { id: 1, created_at: 1, size_bytes: 1_500_000_000, problem: null },
+      ],
+      storage_used_bytes: 1_500_000_000,
+      storage_limit_bytes: null,
+    }),
+  );
+  show();
+  expect(await screen.findByText(/1[.,]4 GB in total/)).toBeTruthy();
 });
 
 it("restores a downloaded backup only after asking", async () => {
@@ -290,4 +330,26 @@ it("keeps the mail from before a restore in reach without a login", async () => 
   expect(await screen.findByRole("button", { name: "Go back" })).toBeTruthy();
   expect(await screen.findByLabelText("Password")).toBeTruthy();
   expect(commands.backupList).not.toHaveBeenCalled();
+});
+
+it("uses a key from before only when told to", async () => {
+  setStatus({ unclaimed: true });
+  vi.mocked(commands.backupClaimKey).mockImplementation(async () => {
+    setStatus({ enabled: true });
+    return ok(null);
+  });
+  show();
+  await screen.findByText(/backup key from before/);
+  expect(commands.backupClaimKey).not.toHaveBeenCalled();
+  await click("Use it for this account");
+  await screen.findByRole("button", { name: "Back up now" });
+});
+
+it("says so before the only backup is deleted, also without its key", async () => {
+  setBackups({ problem: "NoKey" });
+  show();
+  await click("Delete");
+  expect(
+    await screen.findByText(/only backup of your account/),
+  ).toBeTruthy();
 });

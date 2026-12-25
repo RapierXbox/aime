@@ -18,6 +18,17 @@ services:
       BACKEND: stub
       PASSKEY_RP_ID: aime.example.com
       PASSKEY_ORIGINS: https://aime.example.com
+      LLM_BACKENDS: '{"fake": {"type": "openai", "url": "http://model:8080/v1", "external": false}}'
+      LLM_MODELS: >-
+        {"standard": {"backend": "fake", "model": "any", "context_tokens": 1000, "max_tokens": 100,
+        "input_price": 0, "output_price": 0, "cache_read_price": 0, "cache_write_price": 0}}
+
+  model:
+    image: python:3.14-alpine
+    init: true
+    command: [python, /model.py]
+    volumes:
+      - ../../.github/scripts/proxy/model.py:/model.py:ro
 
   caddy:
     image: ${CADDY_IMAGE:-aime-caddy}
@@ -43,7 +54,7 @@ services:
         ipv4_address: 198.51.100.10
         ipv6_address: 2001:db8:2::10
       outside:
-        aliases: [proxy-outside]
+        aliases: [proxy-outside, broken-outside]
 
   alice:
     <<: *client
