@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pressly/goose/v3"
 
 	"github.com/rapierxbox/aime/backend/internal/blobs"
 	"github.com/rapierxbox/aime/backend/internal/metrics"
@@ -55,6 +57,37 @@ func TestMigrateExistingData(t *testing.T) {
 	}
 	if err := migrate(url); err != nil { // every start runs it
 		t.Errorf("second run: %v", err)
+	}
+}
+
+// without the table nobody could give credits on hold back any more
+func TestGoingBackReleasesTheHolds(t *testing.T) {
+	ctx := context.Background()
+	url := testdb.Create(t)
+	if err := migrate(url); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO accounts (id, email, balance_microcredits) VALUES (1, 'a@example.com', 300), (2, 'b@example.com', 5);
+		INSERT INTO llm_holds (account_id, model, backend, cost_microcredits, day, expires_at)
+		VALUES (1, 'm', 'b', 200, now(), now()), (1, 'm', 'b', 100, now(), now());`); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownTo(db, "migrations", 5); err != nil {
+		t.Fatal(err)
+	}
+	var one, two int64
+	err = db.QueryRowContext(ctx, `SELECT (SELECT balance_microcredits FROM accounts WHERE id = 1), (SELECT balance_microcredits FROM accounts WHERE id = 2)`).Scan(&one, &two)
+	if err != nil || one != 600 || two != 5 {
+		t.Errorf("the balances are %d and %d (%v), want 600 and 5", one, two, err)
+	}
+	if err := migrate(url); err != nil {
+		t.Errorf("and up again: %v", err)
 	}
 }
 

@@ -12,7 +12,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second {
+	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.LLM != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 }
@@ -34,6 +34,15 @@ func TestBadValuesStopTheStart(t *testing.T) {
 		{"START_CREDITS", "1000001"},
 		{"TRUST_PROXY", "maybe"},
 		{"BILLING_ENFORCE", "maybe"},
+		{"LLM_ACCOUNT_DAY_CREDITS", "0"},
+		{"LLM_DAY_CREDITS", "0"},
+		{"LLM_MONTH_CREDITS", "unlimited"},
+		{"LLM_CONCURRENCY", "0"},
+		{"LLM_ACCOUNT_CONCURRENCY", "0"},
+		{"LLM_ACCOUNT_PER_MINUTE", "0"},
+		{"LLM_MAX_BODY_KB", "9000"},
+		{"LLM_TIMEOUT", "10"},
+		{"LLM_TIMEOUT", "2h"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			t.Setenv("DATABASE_URL", "postgres://x")

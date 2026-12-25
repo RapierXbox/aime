@@ -104,9 +104,13 @@ func main() {
 	}
 	go runBackupSweep(ctx, store, blobDir, config.BackupTimeout, m, logger)
 
+	if config.LLM != nil {
+		logger.Info("chat calls are on", "models", len(config.LLM.Models), "account_day_credits", config.LLM.AccountDayCredits, "day_credits", config.LLM.DayCredits, "month_credits", config.LLM.MonthCredits)
+	}
 	api := httpapi.New(config, store, logger, m, encoder, ledger, blobDir)
 
-	// both end a request that is still being worked on, so they must not undercut the model
+	// both end a request that is still being worked on, so they must not undercut the model.
+	// backups and chat calls take longer and set their own
 	ioTimeout := max(60*time.Second, config.InferTimeout+30*time.Second)
 	srv := &http.Server{
 		Addr:              config.HTTPAddr,
@@ -155,6 +159,13 @@ func runJanitor(ctx context.Context, st *store.Store, m *metrics.Metrics, logger
 			m.AddPurged("sessions", purged.Sessions)
 			m.AddPurged("passkey_flows", purged.PasskeyFlows)
 			logger.Info("janitor purged expired rows", "challanges", purged.Challenges, "enrollment_tokens", purged.EnrollmentTokens, "sessions", purged.Sessions, "passkey_flows", purged.PasskeyFlows)
+		}
+		if holds, cost, err := st.SettleLostHolds(purgeCtx); err != nil && ctx.Err() == nil {
+			logger.Error("settling lost chat calls failed", "error", err)
+		} else if holds > 0 {
+			m.AddPurged("llm_holds", holds)
+			m.AddCharged("llm", cost)
+			logger.Warn("chat calls were lost in a crash or restart, their holds are booked in full", "calls", holds, "microcredits", cost)
 		}
 		if counts, err := st.TableCounts(purgeCtx); err != nil && ctx.Err() == nil {
 			logger.Error("table counts failed", "error", err)

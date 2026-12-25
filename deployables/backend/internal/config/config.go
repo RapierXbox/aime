@@ -40,6 +40,7 @@ type Config struct {
 	BillingEnforce bool // 402 on empty balance
 
 	Passkeys *webauthn.WebAuthn // nil = passkey login is off
+	LLM      *LLM               // nil = /v1/chat is off, see llm.go
 }
 
 func Load() (*Config, error) {
@@ -113,6 +114,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	llm, err := loadLLM()
+	if err != nil {
+		return nil, err
+	}
 	return &Config{
 		HTTPAddr:          httpaddr,
 		DatabaseURL:       database_url,
@@ -134,6 +139,7 @@ func Load() (*Config, error) {
 		TrustProxy:        trust_proxy,
 		BillingEnforce:    billing_enforce,
 		Passkeys:          passkeys,
+		LLM:               llm,
 	}, nil
 }
 
