@@ -34,6 +34,13 @@ TEXTS = [
     "a <mask> in <b>the</b> text <bos>",
     "日本で一番高い山は？ Привет, как дела?",
     "Der Wasserschaden in der Küche wurde der Versicherung gemeldet, der Gutachter kommt am Montag. " * 60,
+    "Hallo Jana,\r\n\r\nder Termin steht:\r\n\tMontag, 9 Uhr\r\n\tRaum 0.17\r\n\r\n> Am 3. Juni schrieb Paul:\r\n>\r\n>   passt dir 9 Uhr?\r\n"
+    "\r\n-- \r\nKatrin\r\nTel. +49 123 456789\r\nhttps://example.com/termin?id=42&x=a_b\r\n",
+    # without a space
+    "Donaudampfschifffahrt" * 100,
+    "SGVsbG8gV29ybGQh" * 100,
+    "会議は来週の月曜日に変更されました。資料を確認してください。" * 40,
+    "请在周五之前支付屋顶维修的发票。" * 60,
 ]
 QUERY = "Wann muss ich die Rechnung für das Dach bezahlen?"
 DOCS = [
