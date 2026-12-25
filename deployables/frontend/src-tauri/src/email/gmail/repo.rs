@@ -464,9 +464,11 @@ impl GmailRepo {
         let page_offset = page_index * Self::PAGE_SIZE;
         let mut tx = self.db_pool.begin().await?;
 
+        // walks idx_messages_list newest first and looks the label up per mail, so a page stops after
+        // PAGE_SIZE hits instead of sorting the whole mailbox. the id orders mails of the same date.
+        // INDEXED BY since sqlite takes the primary key and sorts while it has no statistics
         let rows = sqlx::query!(
-            r#"SELECT ROW_NUMBER() OVER (ORDER BY internal_date DESC) AS "row_num!: i64",
-                m.provider_msg_id,
+            r#"SELECT m.provider_msg_id,
                 m.size_estimate as "size_estimate: i32",
                 m.thread_id,
                 m.sync_cursor,
@@ -477,14 +479,15 @@ impl GmailRepo {
                 m.cc_addrs,
                 m.subject,
                 m.snippet
-            FROM messages AS m
-            JOIN message_has_label AS ml ON ml.account_id = m.account_id
-                AND ml.provider_msg_id = m.provider_msg_id
-            JOIN labels AS l ON l.account_id = ml.account_id AND l.id = ml.label_id
+            FROM messages AS m INDEXED BY idx_messages_list
             WHERE m.account_id = ?
-                AND l.name = ?
-                ORDER BY m.internal_date DESC
-                LIMIT ? OFFSET ?"#,
+                AND EXISTS (SELECT 1 FROM message_has_label AS ml
+                    WHERE ml.account_id = m.account_id
+                        AND ml.provider_msg_id = m.provider_msg_id
+                        AND ml.label_id IN (SELECT id FROM labels WHERE account_id = ? AND name = ?))
+            ORDER BY m.internal_date DESC, m.provider_msg_id DESC
+            LIMIT ? OFFSET ?"#,
+            self.account_id,
             self.account_id,
             mailbox,
             Self::PAGE_SIZE,
@@ -909,6 +912,50 @@ mod tests {
                 .all(|w| w[0].internal_date >= w[1].internal_date),
             "not ordered by internal_date DESC across the page boundary"
         );
+    }
+
+    /// Mails of one date are ordered by their id, so none is left out or shown twice where a page
+    /// ends between them, and another mailbox only shows its own mails.
+    #[tokio::test]
+    async fn list_messages_orders_one_date_by_id_in_every_mailbox() {
+        let total = GmailRepo::PAGE_SIZE * 2 + 1;
+        let repo = repo_with_inbox_messages(total).await;
+        sqlx::query("UPDATE messages SET internal_date = internal_date / 3")
+            .execute(&repo.db_pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO labels (account_id, id, name, type) VALUES (1, 'TRASH', 'TRASH', 'system')")
+            .execute(&repo.db_pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO message_has_label (account_id, provider_msg_id, label_id)
+             SELECT account_id, provider_msg_id, 'TRASH' FROM messages WHERE rowid % 7 = 0",
+        )
+        .execute(&repo.db_pool)
+        .await
+        .unwrap();
+
+        for (mailbox, step) in [(MailBox::Inbox, 1), (MailBox::Trash, 7)] {
+            let mut shown = vec![];
+            let mut page_index = Some(0);
+            while let Some(index) = page_index {
+                let page = repo.list_messages(mailbox.clone(), index).await.unwrap();
+                shown.extend(
+                    page.messages
+                        .into_iter()
+                        .map(|m| m.provider_msg_id.unwrap()),
+                );
+                page_index = page.next_page_param;
+            }
+            // the ids count up with the date, rowid starts at 1
+            let expected: Vec<_> = (0..total)
+                .rev()
+                .filter(|i| (i + 1) % step == 0)
+                .map(|i| format!("msg-{i:04}"))
+                .collect();
+            assert_eq!(shown, expected, "{mailbox:?}");
+        }
     }
 
     /// The decoy row under a different message is what fails if the
