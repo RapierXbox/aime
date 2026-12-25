@@ -5,7 +5,7 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 use sqlx::sqlite::SqlitePoolOptions;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use super::*;
+use super::{index::Failures, store::MAX_TRIES, *};
 
 /// One dimension per topic
 const TOPICS: [&str; 3] = ["invoice", "holiday", "football"];
@@ -168,7 +168,7 @@ impl Setup {
 
     async fn index(&self) {
         self.search.store.set_enabled(true).await.unwrap();
-        self.search.index_pending(&mut 0).await.unwrap();
+        self.search.index_pending(&mut Failures::default()).await.unwrap();
     }
 
     async fn find(&self, query: &str) -> Vec<String> {
@@ -274,6 +274,55 @@ async fn one_bad_mail_does_not_stop_the_others() {
     let status = it.search.status();
     assert_eq!((status.indexed, status.total), (8, 9));
     assert_eq!(status.state, SearchIndexState::Idle);
+
+    // every try costs credits, so it is given up at some point
+    let calls = || it.model.batches.lock().unwrap().len();
+    for _ in 1..MAX_TRIES {
+        let before = calls();
+        it.index().await;
+        assert_eq!(calls(), before + 2, "the mail and another text");
+    }
+    let before = calls();
+    it.index().await;
+    assert_eq!(calls(), before);
+    let status = it.search.status();
+    assert_eq!((status.indexed, status.total), (8, 9));
+    assert_eq!(it.find("invoice").await.len(), 8);
+
+    // another model may be able to handle it
+    *it.model.name.lock().unwrap() = "new".into();
+    it.find("invoice").await;
+    let before = calls();
+    it.index().await;
+    assert!(calls() > before + 2);
+    assert_eq!(it.search.status().indexed, 8);
+
+    // and so may be another text
+    it.sql("UPDATE message_contents SET body = 'invoice' WHERE body = 'poison'")
+        .await;
+    it.index().await;
+    assert_eq!(it.search.status().indexed, 9);
+}
+
+#[tokio::test]
+async fn answers_that_make_no_sense_are_not_paid_forever() {
+    let mut failures = Failures::default();
+    let mut pause = |e| failures.retry_in_secs(&e);
+    assert_eq!(pause(AimeError::Unreachable), Some(15));
+    assert_eq!(pause(AimeError::BadResponse), Some(30));
+    assert_eq!(pause(AimeError::BadResponse), Some(60));
+    assert_eq!(pause(AimeError::BadResponse), None);
+    assert_eq!(pause(AimeError::BadResponse), None, "one try per click");
+
+    // a batch that works starts over
+    let it = Setup::new(Model::default()).await;
+    it.add("a", 1, "invoice").await;
+    it.search.store.set_enabled(true).await.unwrap();
+    it.search.index_pending(&mut failures).await.unwrap();
+    assert_eq!(
+        failures.retry_in_secs(&AimeError::BadResponse),
+        Some(15)
+    );
 }
 
 #[tokio::test]
@@ -288,7 +337,7 @@ async fn a_broken_server_is_not_taken_for_a_bad_mail() {
         it.add(&i.to_string(), i, "invoice").await;
     }
     it.search.store.set_enabled(true).await.unwrap();
-    let result = it.search.index_pending(&mut 0).await;
+    let result = it.search.index_pending(&mut Failures::default()).await;
     assert_eq!(result, Err(AimeError::Server { status: 500 }));
     // 4, 2, 1 and the check with another text
     assert_eq!(*it.model.batches.lock().unwrap(), [4, 2, 1, 1]);
@@ -320,7 +369,7 @@ async fn the_index_follows_the_mail() {
 
     it.sql("DELETE FROM messages WHERE provider_msg_id = 'a'")
         .await;
-    assert_eq!(it.search.store.count().await.unwrap(), 1);
+    assert_eq!(it.search.store.count().await.unwrap(), (1, 1));
 
     // the same text again changes nothing, another one does
     it.sql("UPDATE message_contents SET body = 'holiday'").await;
@@ -428,7 +477,7 @@ async fn a_batch_that_waits_for_its_turn_is_dropped_when_turned_off() {
     it.search.store.set_enabled(true).await.unwrap();
     let turn = it.search.turn.lock().await;
     let search = it.search.clone();
-    let indexer = tokio::spawn(async move { search.index_pending(&mut 0).await });
+    let indexer = tokio::spawn(async move { search.index_pending(&mut Failures::default()).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
     it.search.set_enabled(false).await.unwrap();
     drop(turn);
