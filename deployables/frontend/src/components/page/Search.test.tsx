@@ -153,10 +153,9 @@ it("searches when submitted, not while typing, and opens a result", async () => 
   expect(await screen.findByText("Roof invoice")).toBeTruthy();
   expect(commands.searchMail).toHaveBeenCalledExactlyOnceWith("unpaid bills");
   // in the order of the rust side
-  expect(screen.getAllByText(/Roof|Lunch/).map((it) => it.textContent)).toEqual([
-    "Roof invoice",
-    "Lunch",
-  ]);
+  expect(screen.getAllByText(/Roof|Lunch/).map((it) => it.textContent)).toEqual(
+    ["Roof invoice", "Lunch"],
+  );
 
   fireEvent.click(screen.getByText("Roof invoice"));
   await vi.waitFor(() =>
@@ -211,6 +210,24 @@ it("says that the index is built again instead of finding nothing", async () => 
   expect(screen.queryByText(/Nothing found/)).toBeNull();
 
   indexChanges(ready);
-  await click("Retry");
+  // the message about the new model is over, but nothing is searched without a click
+  await screen.findByRole("button", { name: "Search again" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(commands.searchMail).toHaveBeenCalledTimes(1);
+  await click("Search again");
   expect(await screen.findByText("Roof invoice")).toBeTruthy();
+});
+
+it("does not call a half indexed mailbox empty", async () => {
+  vi.mocked(commands.searchMail).mockResolvedValue(ok([]));
+  show(<Search />);
+  await screen.findByLabelText("Search mail");
+  indexChanges({ ...ready, indexed: 7, state: { kind: "Running" } });
+  await search("bills");
+  expect(await screen.findByText(/Nothing found yet, only 7 of/)).toBeTruthy();
+
+  indexChanges(ready);
+  expect(
+    await screen.findByRole("button", { name: "Search again" }),
+  ).toBeTruthy();
 });
