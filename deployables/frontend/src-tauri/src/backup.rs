@@ -459,7 +459,10 @@ impl Backups {
             files::keep_settings(&self.db, &self.dir.join(&copy.name)).await?;
             files::use_next(&self.dir, &copy)?;
             // the next start could not move it otherwise, at least not on windows
-            if timeout(CLOSE_TIMEOUT, self.db.close()).await.is_err() {
+            if timeout(CLOSE_TIMEOUT, files::close(&self.db))
+                .await
+                .is_err()
+            {
                 warn!("the database is still in use");
             }
             Ok(())
