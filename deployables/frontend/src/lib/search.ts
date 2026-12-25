@@ -21,5 +21,10 @@ export const searchQuery = (query: string) =>
     // or a page that was hidden for long would search again by itself
     gcTime: Infinity,
     retry: false,
+    // a failed search counts as stale, so these have to be off too
+    retryOnMount: false,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     networkMode: "always",
   });
