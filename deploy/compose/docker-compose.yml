@@ -44,7 +44,7 @@ services:
       APP_ENV: ${APP_ENV:-dev}
       BACKEND: ${BACKEND:-onnx}
       MODEL_DIR: /models
-      EMBED_POOLING: ${EMBED_POOLING:-cls}
+      EMBED_POOLING: ${EMBED_POOLING:-mean}
       BILLING_ENFORCE: ${BILLING_ENFORCE:-true}
       TRUST_PROXY: "true" # only reachable through caddy
       BACKUP_DIR: /backups

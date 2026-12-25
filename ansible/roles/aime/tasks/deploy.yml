@@ -53,7 +53,14 @@
     owner: root
     group: root
     mode: "0755"
-  loop: [embed, rerank]
+  loop: "{{ aime.models | map(attribute='dir') | unique }}"
+
+# the backend would load the one that is left from an earlier deploy
+- name: Remove the reranker if there is none in the list
+  ansible.builtin.file:
+    path: "{{ aime.app_dir }}/models/rerank"
+    state: absent
+  when: "'rerank' not in aime.models | map(attribute='dir')"
 
 # pinned by commit and hash. a file that already matches is not downloaded again,
 # to change a model bump repo, rev and sha256 in aime_defaults
