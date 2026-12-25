@@ -35,6 +35,7 @@ pub type GmailApiClient = google_gmail1::Gmail<HttpsConnector<HttpConnector>>;
 pub mod auth;
 mod decode;
 mod drafts;
+pub mod refetch;
 pub mod repo;
 mod retry;
 mod sync;
@@ -44,6 +45,7 @@ pub struct GmailClient {
     account_id: i64,
     email_addr: String,
     repo: GmailRepo,
+    db: DbPool,
     quota: retry::Quota,
     pub(super) draft_store: crate::email::drafts::store::Store,
     pub(super) draft_lock: tokio::sync::Mutex<()>,
@@ -74,6 +76,7 @@ impl GmailClient {
             account_id,
             email_addr,
             repo: GmailRepo::new(db_pool.clone(), account_id),
+            db: db_pool.clone(),
             quota: retry::Quota::new(),
             draft_store: crate::email::drafts::store::Store(db_pool),
             draft_lock: tokio::sync::Mutex::new(()),

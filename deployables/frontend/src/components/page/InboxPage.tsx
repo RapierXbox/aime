@@ -5,6 +5,7 @@ import React from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  cleanSubject,
   decodeSnippet,
   displayName,
   formatDateHeader,
@@ -197,7 +198,7 @@ const EmailPreview: React.FC<{
         </p>
       </div>
 
-      <p className="text-xs line-clamp-1 select-none">{message.subject}</p>
+      <p className="text-xs line-clamp-1 select-none">{cleanSubject(message.subject ?? "")}</p>
       <p className="text-xxs line-clamp-2 text-muted-foreground select-none">
         {decodeSnippet(message.snippet ?? "")}
       </p>

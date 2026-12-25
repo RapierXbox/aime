@@ -8,7 +8,10 @@ import { Button } from "@/components/ui/button";
 import DOMPurify from "dompurify";
 import { DevOnly } from "@/components/dev/DevOnly";
 import { supportsDarkMode } from "@/lib/emailColorScheme";
-import { sentDate } from "@/lib/mailFormat";
+import {
+  cleanSubject,
+  sentDate,
+} from "@/lib/mailFormat";
 import { Forward, Reply, ReplyAll, X } from "lucide-react";
 
 // email links must never navigate anywhere, so strip hrefs at sanitize time.
@@ -66,7 +69,7 @@ export const MessageViewHeader: React.FC<{ message: Message, accountId: string }
     const date = sentDate(message.date_header, message.internal_date);
     return (
       <div className="p-4 space-y-1 border-b border-border">
-        <p className="text-sm font-semibold">{message.subject}</p>
+        <p className="text-sm font-semibold">{cleanSubject(message.subject ?? "")}</p>
         <p className="text-xs text-muted-foreground">
           From: {message.from_addr}
         </p>

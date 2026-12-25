@@ -161,6 +161,16 @@ impl GmailRepo {
 
     /// backfill a message by coalescing all attributes and inserting it into the db
     pub async fn backfill_message(&self, msg: Message) -> Result<(), AppError> {
+        self.write_message(msg, true).await
+    }
+
+    /// Like [`Self::backfill_message`] for a mail that is already stored. Its labels are left alone,
+    /// so a sync that changes them at the same time is not undone.
+    pub async fn refill_message(&self, msg: Message) -> Result<(), AppError> {
+        self.write_message(msg, false).await
+    }
+
+    async fn write_message(&self, msg: Message, replace_labels: bool) -> Result<(), AppError> {
         let mut tx = self.db_pool.begin().await?;
 
         sqlx::query!(
@@ -215,27 +225,29 @@ impl GmailRepo {
                 .bind(self.account_id).bind(&msg.provider_msg_id).execute(&mut *tx).await?;
         }
 
-        // delete, then readd all labels
-        sqlx::query!(
-            "DELETE FROM message_has_label WHERE provider_msg_id = ? AND account_id = ?",
-            msg.provider_msg_id,
-            self.account_id
-        )
-        .execute(&mut *tx)
-        .await?;
-
-        for l in msg.label_ids {
+        if replace_labels {
+            // delete, then readd all labels
             sqlx::query!(
-                "INSERT INTO message_has_label
-                (account_id, provider_msg_id, label_id)
-                VALUES (?, ?, ?)
-                ",
-                self.account_id,
+                "DELETE FROM message_has_label WHERE provider_msg_id = ? AND account_id = ?",
                 msg.provider_msg_id,
-                l
+                self.account_id
             )
             .execute(&mut *tx)
             .await?;
+
+            for l in msg.label_ids {
+                sqlx::query!(
+                    "INSERT INTO message_has_label
+                    (account_id, provider_msg_id, label_id)
+                    VALUES (?, ?, ?)
+                    ",
+                    self.account_id,
+                    msg.provider_msg_id,
+                    l
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
         for content in msg.contents {

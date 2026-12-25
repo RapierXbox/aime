@@ -925,6 +925,7 @@ async fn backups_of_other_versions_and_systems() {
                  DROP TRIGGER message_body_added;
                  DROP TABLE message_embeddings;
                  DROP TABLE settings;
+                 DROP TABLE message_refetch;
                  DROP INDEX idx_messages_list;
                  DROP INDEX idx_message_has_label_label;
                  DELETE FROM _sqlx_migrations WHERE version >= 6;";
@@ -932,6 +933,7 @@ async fn backups_of_other_versions_and_systems() {
     // before failed tries of the search were counted
     let older = "ALTER TABLE message_embeddings DROP COLUMN retry_at;
                  ALTER TABLE message_embeddings DROP COLUMN tries;
+                 DROP TABLE message_refetch;
                  DROP INDEX idx_messages_list;
                  DROP INDEX idx_message_has_label_label;
                  DELETE FROM _sqlx_migrations WHERE version >= 7;";
@@ -980,6 +982,7 @@ async fn no_table_with_secrets_of_the_device() {
         "message_contents",
         "message_embeddings",
         "message_has_label",
+        "message_refetch",
         "messages",
         "settings",
     ];

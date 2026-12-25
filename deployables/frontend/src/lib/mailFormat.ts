@@ -4,6 +4,11 @@ export const formatDateHeader = (d: Date) =>
     ? d.toLocaleTimeString("de-DE", { timeStyle: "short" })
     : d.toLocaleDateString("de-DE", { dateStyle: "short" });
 
+// marks that turn the writing direction can make a subject read as something else
+const DIRECTION_MARKS = /[\u{61c}\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu;
+export const cleanSubject = (subject: string) =>
+  subject.replace(DIRECTION_MARKS, "");
+
 // gmail sends snippets html escaped. a parsed document runs and loads nothing
 export const decodeSnippet = (snippet: string) =>
   new DOMParser().parseFromString(snippet, "text/html").body.textContent ?? "";

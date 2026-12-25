@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/lib/AuthStore";
 import {
+  cleanSubject,
   decodeSnippet,
   displayName,
   formatDateHeader,
@@ -38,7 +39,7 @@ const Result: React.FC<{
             formatDateHeader(new Date(message.internal_date))}
         </span>
       </span>
-      <span className="block truncate text-xs">{message.subject}</span>
+      <span className="block truncate text-xs">{cleanSubject(message.subject ?? "")}</span>
       <span className="line-clamp-2 text-xxs text-muted-foreground">
         {decodeSnippet(message.snippet ?? "")}
       </span>
