@@ -612,6 +612,11 @@ async fn backups_of_other_versions_and_systems() {
                  DROP TABLE settings;
                  DELETE FROM _sqlx_migrations WHERE version >= 6;";
     assert_eq!(change(older).await, Ok(()));
+    // before failed tries of the search were counted
+    let older = "ALTER TABLE message_embeddings DROP COLUMN retry_at;
+                 ALTER TABLE message_embeddings DROP COLUMN tries;
+                 DELETE FROM _sqlx_migrations WHERE version >= 7;";
+    assert_eq!(change(older).await, Ok(()));
 
     // from a system with other line ends
     use sha2::{Digest, Sha384};
@@ -632,7 +637,7 @@ async fn backups_of_other_versions_and_systems() {
     assert_eq!(change(newer).await, Err(AimeError::BackupTooNew));
     let other = "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1";
     assert_eq!(change(other).await, Err(AimeError::BackupDamaged));
-    assert_eq!(changes, 6);
+    assert_eq!(changes, 7);
 }
 
 /// Everything in the database is in the backup. A new table that keeps something this device is

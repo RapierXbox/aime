@@ -32,7 +32,7 @@ use crate::{
 };
 
 const EMAIL: &str = "test@example.com";
-const PASSWORD: &str = "correct horse battery staple";
+pub const PASSWORD: &str = "correct horse battery staple";
 
 #[derive(Clone, Default)]
 struct MemoryStore {
@@ -332,17 +332,6 @@ fn router(backend: Shared) -> Router {
                     let usage = json!({ "input_tokens": 1, "cost_microcredits": 20, "balance_microcredits": 5 });
                     Ok(Json(json!({ "model": "bge", "dim": 2, "vectors": vectors, "usage": usage }))
                         .into_response())
-                },
-            ),
-        )
-        .route(
-            "/v1/rerank",
-            post(
-                async |State(b): State<Shared>, headers: HeaderMap, Json(req): Json<Value>| -> Answer {
-                    b.lock().unwrap().session_device(&headers)?;
-                    assert_eq!(req["query"], "invoice");
-                    let results = json!([{ "index": 1, "score": 3.5 }, { "index": 0, "score": -2 }]);
-                    Ok(Json(json!({ "model": "minilm", "results": results })).into_response())
                 },
             ),
         )
@@ -747,7 +736,7 @@ async fn deleting_the_account_needs_the_password() {
 }
 
 #[tokio::test]
-async fn texts_are_embedded_and_reranked() {
+async fn texts_are_embedded() {
     let server = Server::start().await;
     let client = client(&server.url, &MemoryStore::default());
     let texts = ["a", "b", "c"].map(str::to_owned);
@@ -765,7 +754,6 @@ async fn texts_are_embedded_and_reranked() {
         client.embed(&texts).await.unwrap_err(),
         AimeError::BadResponse
     );
-    assert_eq!(client.rerank("invoice", &texts[..2]).await, Ok(vec![1, 0]));
 
     server.backend.lock().unwrap().fail_next = Some((StatusCode::PAYMENT_REQUIRED, None));
     assert_eq!(
@@ -887,6 +875,19 @@ async fn a_key_that_cannot_be_saved_leaves_no_device_behind() {
     assert_eq!(client.auth(), Ok(LOGGED_OUT));
 }
 
+/// Logged in with a new account on the backend at `AIME_E2E_URL`
+pub async fn real_client() -> AimeClient {
+    let url = std::env::var("AIME_E2E_URL").expect("AIME_E2E_URL");
+    let unique = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let email = format!("e2e-{unique}@example.com");
+    let client = client(&url, &MemoryStore::default());
+    client.sign_up(&email, PASSWORD).await.unwrap();
+    let password = PASSWORD.to_owned();
+    let login = LoginMethod::Password { email, password };
+    client.log_in(login, "laptop").await.unwrap();
+    client
+}
+
 /// The whole flow against a real backend with BILLING_ENFORCE=false:
 /// `AIME_E2E_URL=http://localhost:8080 cargo test --lib aime -- --ignored`
 #[tokio::test]
@@ -921,9 +922,7 @@ async fn end_to_end_with_a_real_backend() {
     let texts = ["your invoice is due", "nice weather today"].map(str::to_owned);
     let embeddings = laptop.embed(&texts).await.unwrap();
     assert_eq!(embeddings.vectors.len(), 2);
-    let order = laptop.rerank("invoice due", &texts).await.unwrap();
-    assert_eq!(order, [0, 1]);
-    assert_eq!(laptop.usage(30).await.unwrap().total.calls, 2);
+    assert_eq!(laptop.usage(30).await.unwrap().total.calls, 1);
 
     let token = laptop
         .create_enrollment_token(PASSWORD)

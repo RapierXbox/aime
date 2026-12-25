@@ -93,6 +93,10 @@ func main() {
 	ds := split(*docs)
 	start = time.Now()
 	rr := call("POST", "/v1/rerank", obj{"query": *query, "docs": ds}, 200)
+	if rr == nil {
+		fmt.Println("\nno rerank, this server has no model for it")
+		return
+	}
 	took = time.Since(start)
 	usage = rr["usage"].(map[string]any)
 	fmt.Printf("\nrerank model=%s query=%q docs=%d tokens=%v cost=%v microcredits  (%s)\n\n",
@@ -132,6 +136,9 @@ func call(method, path string, body any, want int) map[string]any {
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
 		log.Fatalf("%s %s: reading the response: %v", method, path, err)
+	}
+	if res.StatusCode == http.StatusNotImplemented {
+		return nil
 	}
 	if res.StatusCode != want {
 		log.Fatalf("%s %s: %d %s", method, path, res.StatusCode, strings.TrimSpace(string(raw)))

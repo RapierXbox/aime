@@ -20,28 +20,19 @@ aime_defaults:
   grafana:
     admin_user: aime
     admin_password: "{{ vault_grafana_admin_password }}"
-  # exports of onnx/model.onnx and tokenizer.json, rev is the commit on huggingface
+  # onnx files and tokenizers, rev is the commit on huggingface. only the word table of the model is int8,
+  # so it gives the same on x86 and arm. a reranker is optional (dir: rerank), without one /v1/rerank answers 501
   models:
-    - dir: embed
-      repo: Xenova/bge-small-en-v1.5
-      rev: ea104dacec62c0de699686887e3f920caeb4f3e3
+    - dir: embed # multilingual, MIT
+      repo: hotchpotch/bekko-embedding-v1-a8m
+      rev: c721113d59a1d91b447450324f51c4b3332c924a
       file: onnx/model.onnx
-      sha256: 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35
+      sha256: 96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7
     - dir: embed
-      repo: Xenova/bge-small-en-v1.5
-      rev: ea104dacec62c0de699686887e3f920caeb4f3e3
+      repo: hotchpotch/bekko-embedding-v1-a8m
+      rev: c721113d59a1d91b447450324f51c4b3332c924a
       file: tokenizer.json
-      sha256: d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66
-    - dir: rerank
-      repo: Xenova/ms-marco-MiniLM-L-6-v2
-      rev: a09144355adeed5f58c8ed011d209bf8ee5a1fec
-      file: onnx/model.onnx
-      sha256: c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4f26022881870
-    - dir: rerank
-      repo: Xenova/ms-marco-MiniLM-L-6-v2
-      rev: a09144355adeed5f58c8ed011d209bf8ee5a1fec
-      file: tokenizer.json
-      sha256: d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66
+      sha256: 8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392
   wg:
     manage: true
     hub:

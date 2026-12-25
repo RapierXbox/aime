@@ -19,7 +19,7 @@ mod api;
 pub mod client;
 mod device_key;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 /// Runtime environment, then the environment or .env file of the build (see build.rs), then the
 /// address of `task up:local`

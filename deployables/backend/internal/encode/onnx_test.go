@@ -7,9 +7,11 @@ package encode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +32,7 @@ func openTestONNX(t *testing.T) *onnx {
 	}
 	testONNX.once.Do(func() {
 		var enc Encoder
-		enc, testONNX.err = openONNX(Config{Backend: "onnx", ModelDir: dir, Pooling: "cls", OnnxLib: os.Getenv("ONNXRUNTIME_LIB")})
+		enc, testONNX.err = openONNX(Config{Backend: "onnx", ModelDir: dir, Pooling: "mean", OnnxLib: os.Getenv("ONNXRUNTIME_LIB")})
 		if testONNX.err == nil {
 			testONNX.enc = enc.(*onnx)
 		}
@@ -49,17 +51,71 @@ func cosine(a, b []float32) float64 {
 	return s
 }
 
-func TestONNXUmlautsAreNotUnknown(t *testing.T) {
-	e := openTestONNX(t)
-	res, err := e.Embed(context.Background(), []string{"Überweisung", "Kündigung", "Uberweisung"})
+// what the original python models say, see testdata/reference.py
+type reference struct {
+	Texts      []string
+	Tokens     [][]int64
+	Vectors    [][]float32
+	Query      string
+	Docs       []string
+	PairTokens [][]int64 `json:"pair_tokens"`
+	Scores     []float32
+}
+
+func readReference(t *testing.T) (ref reference) {
+	raw, err := os.ReadFile("testdata/reference.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := cosine(res.Vectors[0], res.Vectors[1]); c > 0.99 {
-		t.Errorf("two different words with umlauts have cosine %.4f", c)
+	if err := json.Unmarshal(raw, &ref); err != nil {
+		t.Fatal(err)
 	}
-	if c := cosine(res.Vectors[0], res.Vectors[2]); c < 0.999 {
-		t.Errorf("an uncased bert drops accents, want the same vector, got cosine %.4f", c)
+	return ref
+}
+
+func TestONNXEmbedsLikeTheOriginal(t *testing.T) {
+	e, ref := openTestONNX(t), readReference(t)
+	tk := e.embed.tk
+	for i, text := range ref.Texts {
+		if got := tk.frame.single(tk.tokenize(text, onnxMaxSeq)); !slices.Equal(got, ref.Tokens[i]) {
+			t.Errorf("%.40q: tokens\n%v, want\n%v", text, got, ref.Tokens[i])
+		}
+	}
+	res, err := e.Embed(context.Background(), ref.Texts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, text := range ref.Texts {
+		c := cosine(res.Vectors[i], ref.Vectors[i])
+		t.Logf("%.40q: cosine %.5f", text, c)
+		if c < 0.999 {
+			t.Errorf("%.40q: cosine to the original is %.5f", text, c)
+		}
+	}
+}
+
+func TestONNXReranksLikeTheOriginal(t *testing.T) {
+	e, ref := openTestONNX(t), readReference(t)
+	res, err := e.Rerank(context.Background(), ref.Query, ref.Docs)
+	if e.rerank == nil {
+		if !errors.Is(err, ErrNotImplemented) {
+			t.Errorf("got %v without a rerank model", err)
+		}
+		t.Skip("no rerank model")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("scores %v, want %v", res.Scores, ref.Scores)
+	tk := e.rerank.tk
+	query := tk.tokenize(ref.Query, onnxMaxSeq)
+	for i, doc := range ref.Docs {
+		if got := tk.frame.pair(query, tk.tokenize(doc, onnxMaxSeq)); !slices.Equal(got, ref.PairTokens[i]) {
+			t.Errorf("%.40q: tokens\n%v, want\n%v", doc, got, ref.PairTokens[i])
+		}
+		if d := math.Abs(float64(res.Scores[i] - ref.Scores[i])); d > 0.15 {
+			t.Errorf("%.40q: score %.3f, want %.3f", doc, res.Scores[i], ref.Scores[i])
+		}
 	}
 }
 
@@ -87,21 +143,45 @@ func TestONNXBatchEqualsSingle(t *testing.T) {
 }
 
 func TestONNXPairKeepsBothSides(t *testing.T) {
-	m := openTestONNX(t).rerank
-	q, err := m.tokenize(context.Background(), strings.Repeat("invoice ", 400))
-	if err != nil {
-		t.Fatal(err)
+	tk := openTestONNX(t).embed.tk
+	q, d := tk.tokenize(strings.Repeat("invoice ", 400), onnxMaxSeq), tk.tokenize(strings.Repeat("delivery ", 300), onnxMaxSeq)
+	r := tk.frame.pair(q, d)
+	if len(r) != onnxMaxSeq {
+		t.Errorf("pair has %d tokens, want all %d used", len(r), onnxMaxSeq)
 	}
-	d, err := m.tokenize(context.Background(), strings.Repeat("delivery ", 300))
-	if err != nil {
-		t.Fatal(err)
+	kept := 0
+	for _, id := range r {
+		if id == d[1] {
+			kept++
+		}
 	}
-	r := m.frame.pair(q, d)
-	if len(r.ids) != onnxMaxSeq {
-		t.Errorf("pair has %d tokens, want all %d used", len(r.ids), onnxMaxSeq)
+	if kept < 250 {
+		t.Errorf("only %d tokens of the document are left", kept)
 	}
-	if n := len(r.ids) - r.second; n < 250 {
-		t.Errorf("only %d tokens of the document are left", n)
+}
+
+func TestONNXModelNameFollowsTheFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("config.json", `{"_name_or_path": "acme/model"}`)
+	model, tokenizer := write("model.onnx", "one"), write("tokenizer.json", "{}")
+	names := map[string]bool{}
+	for range 2 {
+		name, err := modelName(dir, model, tokenizer)
+		if err != nil || !strings.HasPrefix(name, "acme/model-") {
+			t.Fatalf("got %q, %v", name, err)
+		}
+		names[name] = true
+		write("model.onnx", "two")
+	}
+	if len(names) != 2 {
+		t.Errorf("another file has the same name: %v", names)
 	}
 }
 
@@ -131,7 +211,7 @@ func TestONNXConcurrent(t *testing.T) {
 			if _, err := e.Embed(context.Background(), []string{"Grüße aus Köln", "hello world"}); err != nil {
 				t.Error(err)
 			}
-			if _, err := e.Rerank(context.Background(), "invoice", []string{"your invoice", "nice weather"}); err != nil {
+			if _, err := e.Rerank(context.Background(), "invoice", []string{"your invoice", "nice weather"}); err != nil && e.rerank != nil {
 				t.Error(err)
 			}
 		})

@@ -2,7 +2,8 @@
 //!
 //! Off until the user turns it on, because the text of the mail leaves the device for it. Every mail
 //! gets a vector from the embedding model (index.rs), stored next to it (store.rs). A search embeds
-//! the query, takes the mails with the closest vectors and lets the reranker sort them.
+//! the query and takes the mails with the closest vectors. No reranker sorts them again: the small
+//! ones that know German and English put the right mail first less often than the vectors do.
 
 use std::sync::{Arc, Mutex};
 
@@ -28,10 +29,8 @@ mod store;
 mod tests;
 mod text;
 
-/// Mails that are sent to the reranker and shown. Each costs more than its embedding did.
+/// Mails that are shown
 const RESULTS: usize = 30;
-/// Characters of a mail the reranker gets, the start says enough to put the mails in order
-const RERANK_CHARS: usize = 1000;
 const MAX_QUERY_CHARS: usize = 500;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -50,12 +49,6 @@ pub trait Embedder: Send + Sync {
     async fn embed(&self, texts: &[String]) -> Result<Embeddings, AimeError>;
 }
 
-#[async_trait]
-pub trait Reranker: Send + Sync {
-    /// Positions in `docs`, the best one first
-    async fn rerank(&self, query: &str, docs: &[String]) -> Result<Vec<usize>, AimeError>;
-}
-
 struct AimeServer(AppHandle);
 
 #[async_trait]
@@ -67,13 +60,6 @@ impl Embedder for AimeServer {
 
     async fn embed(&self, texts: &[String]) -> Result<Embeddings, AimeError> {
         self.0.state::<AimeClient>().embed(texts).await
-    }
-}
-
-#[async_trait]
-impl Reranker for AimeServer {
-    async fn rerank(&self, query: &str, docs: &[String]) -> Result<Vec<usize>, AimeError> {
-        self.0.state::<AimeClient>().rerank(query, docs).await
     }
 }
 
@@ -111,7 +97,6 @@ pub struct SearchHit {
 pub struct MailSearch {
     store: Store,
     embedder: Box<dyn Embedder>,
-    reranker: Box<dyn Reranker>,
     on_change: Box<dyn Fn(SearchIndex) + Send + Sync>,
     status: Mutex<SearchIndex>,
     /// ends the sleep of the indexer
@@ -124,13 +109,11 @@ impl MailSearch {
     pub fn new(
         db: DbPool,
         embedder: Box<dyn Embedder>,
-        reranker: Box<dyn Reranker>,
         on_change: Box<dyn Fn(SearchIndex) + Send + Sync>,
     ) -> Self {
         Self {
             store: Store(db),
             embedder,
-            reranker,
             on_change,
             status: Mutex::new(SearchIndex {
                 enabled: false,
@@ -227,40 +210,20 @@ impl MailSearch {
             return Ok(Vec::new());
         }
 
-        let (mut hits, mut docs) = (Vec::new(), Vec::new());
+        let mut hits = Vec::new();
         for row_id in self.store.nearest(vector).await? {
             let Some(mail) = self.store.mail_of_vector(row_id).await? else {
                 continue;
             };
-            let Some(text) = mail.text.document() else {
-                continue;
-            };
-            docs.push(first_chars(&text, RERANK_CHARS));
-            hits.push(Some(SearchHit {
+            hits.push(SearchHit {
                 account_id: mail.id.account_id.to_string(),
                 message: mail.message,
-            }));
+            });
             if hits.len() == RESULTS {
                 break;
             }
         }
-        if hits.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        self.still_on().await?;
-        let order = self
-            .reranker
-            .rerank(&query, &docs)
-            .await
-            .unwrap_or_else(|e| {
-                warn!("search results are not reranked: {e}");
-                (0..hits.len()).collect()
-            });
-        Ok(order
-            .into_iter()
-            .filter_map(|i| hits.get_mut(i)?.take())
-            .collect())
+        Ok(hits)
     }
 }
 
@@ -276,7 +239,6 @@ pub fn setup(app: &App) {
     };
     let search = Arc::new(MailSearch::new(
         app.state::<DbPool>().inner().clone(),
-        Box::new(AimeServer(app.handle().clone())),
         Box::new(AimeServer(app.handle().clone())),
         Box::new(on_change),
     ));
