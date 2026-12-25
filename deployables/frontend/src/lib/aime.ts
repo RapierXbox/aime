@@ -71,6 +71,8 @@ export function aimeErrorMessage(
       return "You have no credits left.";
     case "SearchOff":
       return "The search is turned off. Turn it on in the settings.";
+    case "IndexRebuilding":
+      return "The aime server has a new model for the search, so all mail is being indexed again. Search again when that is done.";
     case "Database":
       return "Could not read the mail on this device. See the log for details.";
     case "Disk":

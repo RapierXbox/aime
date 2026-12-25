@@ -169,7 +169,7 @@ pub async fn snapshot(db: &DbPool, to: &Path) -> Result<()> {
 pub async fn prepare(file: &Path) -> Result<()> {
     let db = open(file).await?;
     let prepared = check_and_migrate(&db).await;
-    db.close().await;
+    close(&db).await;
     prepared
 }
 
@@ -230,7 +230,7 @@ pub async fn keep_settings(db: &DbPool, file: &Path) -> Result<()> {
             .await?;
     }
     tx.commit().await?;
-    copy.close().await;
+    close(&copy).await;
     Ok(())
 }
 
@@ -277,7 +277,7 @@ async fn move_in(db: &Path, dir: &Path, chosen: &Path) -> Result<()> {
     }
     let has_db = db.try_exists()?;
     if has_db {
-        open(db).await?.close().await;
+        close(&open(db).await?).await;
     }
     for file in side_files(db) {
         if file.try_exists()? {
@@ -296,6 +296,13 @@ async fn move_in(db: &Path, dir: &Path, chosen: &Path) -> Result<()> {
     }
     info!("changed the database to {chosen:?}, the old one is {replaced:?}");
     Ok(())
+}
+
+/// Closes all connections, so that the files can be moved. One `close` of sqlx only waits for a
+/// connection that is just given back to the pool, and leaves it open. The next one closes it.
+pub async fn close(db: &DbPool) {
+    db.close().await;
+    db.close().await;
 }
 
 /// One connection, and not in wal mode, so that everything is in this one file after closing it

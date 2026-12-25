@@ -207,7 +207,8 @@ impl MailSearch {
         {
             warn!("the server has a new embedding model, all mail is indexed again");
             self.resume();
-            return Ok(Vec::new());
+            // and not an empty result, that would mean there is no such mail
+            return Err(AimeError::IndexRebuilding);
         }
 
         let mut hits = Vec::new();

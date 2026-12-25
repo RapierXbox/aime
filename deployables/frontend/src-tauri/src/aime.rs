@@ -76,6 +76,8 @@ pub enum AimeError {
     OutOfCredits,
     #[error("the search is turned off")]
     SearchOff,
+    #[error("the server has a new embedding model, all mail is indexed again")]
+    IndexRebuilding,
     #[error("could not access the local database")]
     Database,
     #[error("could not read or write a file")]
