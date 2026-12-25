@@ -83,7 +83,7 @@ func (s *Store) AccountAuth(ctx context.Context, id int64) (Account, error) {
 	return a, err
 }
 
-// changePassword also ends every other session and every open enrollment token: whoever knew the old
+// changePassword also ends every other session, every open enrollment token and passkey registration: whoever knew the old
 // password must not be able to add a device with it. verified is the hash the caller just checked,
 // if it is not the current one anymore nothing happens and ErrNotFound comes back
 func (s *Store) ChangePassword(ctx context.Context, id int64, verified, hash, salt, keepSession []byte) error {
@@ -104,6 +104,10 @@ func (s *Store) ChangePassword(ctx context.Context, id int64, verified, hash, sa
 		return ErrNotFound
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM enrollment_tokens WHERE account_id = $1`, id); err != nil {
+		return err
+	}
+	// a passkey that is being added was approved with the old password
+	if _, err := tx.Exec(ctx, `DELETE FROM passkey_flows WHERE account_id = $1`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE account_id = $1 AND token_hash <> $2`, id, keepSession); err != nil {

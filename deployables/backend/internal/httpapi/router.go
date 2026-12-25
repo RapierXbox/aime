@@ -68,6 +68,7 @@ func (s *Server) Routes() http.Handler {
 	strict := func(h http.HandlerFunc) http.Handler { return s.RateLimit(s.limitAuth, h) }
 	public := func(h http.HandlerFunc) http.Handler { return s.RateLimit(s.limitPublic, h) }
 	auth := func(h http.HandlerFunc) http.Handler { return s.RequireAuth(h) }
+	passkeys := s.withPasskeys
 
 	// unauthenticated
 	mux.Handle("POST /v1/accounts", strict(s.handleCreateAccount))
@@ -75,6 +76,12 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /v1/devices", public(s.handleCreateDevice))
 	mux.Handle("POST /v1/auth/challange", public(s.handleChallange))
 	mux.Handle("POST /v1/auth/verify", public(s.handleVerify))
+	mux.Handle("POST /v1/auth/passkey/begin", passkeys(public(s.handlePasskeyLoginBegin)))
+	mux.Handle("POST /v1/auth/passkey/redeem", passkeys(public(s.handlePasskeyLoginRedeem)))
+	mux.Handle("GET /v1/passkey", passkeys(public(s.handlePasskeyPage)))
+	mux.Handle("GET /v1/passkey/{file}", passkeys(public(s.handlePasskeyPage)))
+	mux.Handle("POST /v1/passkey/options", passkeys(public(s.handlePasskeyOptions)))
+	mux.Handle("POST /v1/passkey/finish", passkeys(public(s.handlePasskeyFinish)))
 
 	// session required
 	mux.Handle("POST /v1/auth/logout", auth(s.handleLogout))
@@ -83,6 +90,11 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /v1/devices", auth(s.handleListDevices))
 	mux.Handle("PATCH /v1/devices/{id}", auth(s.handleRenameDevice))
 	mux.Handle("DELETE /v1/devices/{id}", auth(s.handleDeleteDevice))
+	mux.Handle("GET /v1/passkeys", passkeys(auth(s.handleListPasskeys)))
+	mux.Handle("POST /v1/passkeys/begin", passkeys(strict(auth(s.handleAddPasskeyBegin).ServeHTTP))) // password re-check
+	mux.Handle("POST /v1/passkeys", passkeys(auth(s.handleAddPasskey)))
+	mux.Handle("PATCH /v1/passkeys/{id}", passkeys(auth(s.handleRenamePasskey)))
+	mux.Handle("DELETE /v1/passkeys/{id}", passkeys(strict(auth(s.handleDeletePasskey).ServeHTTP))) // password re-check
 	mux.Handle("GET /v1/account", auth(s.handleGetAccount))
 	mux.Handle("GET /v1/account/usage", auth(s.handleGetUsage))
 	mux.Handle("POST /v1/account/password", strict(auth(s.handleChangePassword).ServeHTTP)) // argon2 twice

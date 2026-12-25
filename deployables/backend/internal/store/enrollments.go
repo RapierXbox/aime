@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -15,7 +16,16 @@ var (
 // createEnrollmentToken: verified is the password hash the caller just checked, nil if no password was
 // involved. a password change in between gives ErrNotFound; the row lock makes the two wait for each other
 func (s *Store) CreateEnrollmentToken(ctx context.Context, accountID int64, verified, tokenHash []byte, source string, ttl time.Duration) error {
-	tag, err := s.pool.Exec(ctx,
+	return createEnrollmentToken(ctx, s.pool, accountID, verified, tokenHash, source, ttl)
+}
+
+// the pool or a transaction
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func createEnrollmentToken(ctx context.Context, db execer, accountID int64, verified, tokenHash []byte, source string, ttl time.Duration) error {
+	tag, err := db.Exec(ctx,
 		`INSERT INTO enrollment_tokens (account_id, token_hash, source, expires_at)
 		 SELECT id, $3, $4, now() + make_interval(secs => $5)
 		 FROM accounts

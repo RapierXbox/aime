@@ -50,6 +50,8 @@ services:
       BACKUP_DIR: /backups
       MAX_BACKUP_MB: ${MAX_BACKUP_MB:-5000}
       BACKUP_TOTAL_CAP_GB: ${BACKUP_TOTAL_CAP_GB:-0}
+      PASSKEY_RP_ID: ${PASSKEY_RP_ID:-} # empty = passkeys are off
+      PASSKEY_ORIGINS: ${PASSKEY_ORIGINS:-}
       # the login goes in through the PG vars, in the url special characters would need escaping
       DATABASE_URL: postgres://db:5432/?sslmode=disable
       PGUSER: ${POSTGRES_USER:-aime}

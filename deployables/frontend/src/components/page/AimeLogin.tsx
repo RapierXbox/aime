@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { commands } from "@/bindings";
 import AimeErrorText from "@/components/AimeErrorText";
+import BrowserWait from "@/components/BrowserWait";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -11,7 +13,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { isPasswordLongEnough, MIN_PASSWORD_LENGTH } from "@/lib/aime";
+import {
+  aimeQueries,
+  isPasswordLongEnough,
+  MIN_PASSWORD_LENGTH,
+} from "@/lib/aime";
 import { useAuthStore } from "@/lib/AuthStore";
 import { unwrap } from "@/lib/drafts";
 import { useAimeAction } from "@/lib/useAimeAction";
@@ -54,10 +60,14 @@ const AimeLogin: React.FC = () => {
     return logIn({ kind: "Password", email, password });
   });
 
+  const { data: passkeysOffered } = useQuery(aimeQueries.passkeysOffered);
+  const passkey = useAimeAction(() => logIn({ kind: "Passkey" }));
+
   const switchTo = (next: Mode) => {
     setMode(next);
     setProblem(null);
     submit.reset();
+    passkey.reset();
   };
 
   const onSubmit = (event: FormEvent) => {
@@ -158,10 +168,26 @@ const AimeLogin: React.FC = () => {
               wrongPassword="Wrong email or password."
             />
           )}
-          <Button type="submit" disabled={submit.disabled}>
+          <Button type="submit" disabled={submit.disabled || passkey.isPending}>
             {submit.isPending ? text.pending : text.submit}
           </Button>
         </form>
+        {mode === "password" && passkeysOffered && (
+          <div className="flex flex-col gap-3 pt-3">
+            {passkey.isPending ? (
+              <BrowserWait />
+            ) : (
+              <Button
+                variant="outline"
+                disabled={passkey.disabled || submit.isPending}
+                onClick={passkey.run}
+              >
+                Log in with a passkey
+              </Button>
+            )}
+            <AimeErrorText error={passkey.error} waitSecs={passkey.waitSecs} />
+          </div>
+        )}
       </CardContent>
       <CardFooter className="flex-wrap gap-x-4">
         {(["password", "signUp", "token"] as const)
@@ -171,7 +197,7 @@ const AimeLogin: React.FC = () => {
               key={it}
               variant="link"
               className="px-0"
-              disabled={submit.isPending}
+              disabled={submit.isPending || passkey.isPending}
               onClick={() => switchTo(it)}
             >
               {it === "password" ? "Login with password" : MODES[it].title}

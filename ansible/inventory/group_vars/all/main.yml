@@ -17,6 +17,10 @@ aime_defaults:
   backup:
     max_mb: 5000 # per file, also the caddy body cap for /v1/backups
     total_cap_gb: 40 # all accounts together, leave room for postgres on the same disk
+  # login with passkeys, needs a domain with https in front of caddy. both empty = off, see the readme
+  passkey:
+    rp_id: "" # aime.example.com
+    origins: "" # https://aime.example.com
   grafana:
     admin_user: aime
     admin_password: "{{ vault_grafana_admin_password }}"

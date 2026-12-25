@@ -5,7 +5,12 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/rapierxbox/aime/backend/internal/auth"
 )
 
 type Config struct {
@@ -31,6 +36,8 @@ type Config struct {
 
 	TrustProxy     bool // client ip from X-Forwarded-For (behind caddy)
 	BillingEnforce bool // 402 on empty balance
+
+	Passkeys *webauthn.WebAuthn // nil = passkey login is off
 }
 
 func Load() (*Config, error) {
@@ -96,6 +103,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BILLING_ENFORCE invalid: %s (need true or false)", getenv("BILLING_ENFORCE", ""))
 	}
+	passkeys, err := loadPasskeys(env)
+	if err != nil {
+		return nil, err
+	}
 	return &Config{
 		HTTPAddr:          httpaddr,
 		DatabaseURL:       database_url,
@@ -115,7 +126,27 @@ func Load() (*Config, error) {
 		InferTimeout:      infer_timeout,
 		TrustProxy:        trust_proxy,
 		BillingEnforce:    billing_enforce,
+		Passkeys:          passkeys,
 	}, nil
+}
+
+// loadPasskeys: compose passes variables that are not set as empty ones, so empty is off too
+func loadPasskeys(env string) (*webauthn.WebAuthn, error) {
+	rp_id, origins := getenv("PASSKEY_RP_ID", ""), getenv("PASSKEY_ORIGINS", "")
+	if rp_id == "" && origins == "" {
+		return nil, nil
+	}
+	if rp_id == "" || origins == "" {
+		return nil, errors.New("PASSKEY_RP_ID and PASSKEY_ORIGINS only work together, set both or none")
+	}
+	if env == "prod" && rp_id == "localhost" {
+		return nil, errors.New("PASSKEY_RP_ID=localhost is for development and not allowed in prod")
+	}
+	list := strings.Split(origins, ",")
+	for i := range list {
+		list[i] = strings.TrimSpace(list[i])
+	}
+	return auth.NewRelyingParty(rp_id, list)
 }
 
 func getenv(key, fallback string) string {
