@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -90,6 +91,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 
 	if utf8.RuneCountInString(req.Password) < minPasswordLen {
 		s.writeError(w, http.StatusBadRequest, "password too short")
+		return
+	}
+	if s.limitSignup != nil && !s.limitSignup.allow(s.clientIP(r), time.Now()) {
+		s.Metrics.IncRateLimited(routeLabel(r))
+		w.Header().Set("Retry-After", strconv.Itoa(int((day / time.Duration(s.Cfg.SignupsPerDay)).Seconds())))
+		s.writeError(w, http.StatusTooManyRequests, "too many new accounts from this address today")
 		return
 	}
 

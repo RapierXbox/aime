@@ -25,7 +25,7 @@ type Config struct {
 
 	BackupDir         string
 	BackupMaxVersions int           // per account
-	BackupTimeout     time.Duration // one upload or download
+	BackupTimeout     time.Duration // one upload or download, 5 GB in 2h are 6 MBit/s
 	BackupConcurrency int           // uploads in flight server wide
 	BackupAccountGB   int64         // one account, all its backups together, 0 = unlimited
 	BackupTotalCapGB  int64         // all accounts together, 0 = unlimited
@@ -35,7 +35,8 @@ type Config struct {
 	InferConcurrency int           // parallel model calls
 	InferTimeout     time.Duration // per request, incl. queueing
 
-	StartCredits int64 // whole credits a new account gets
+	StartCredits  int64 // whole credits a new account gets
+	SignupsPerDay int   // new accounts from one address, 0 = unlimited
 
 	TrustProxy     bool // client ip from X-Forwarded-For (behind caddy)
 	BillingEnforce bool // 402 on empty balance
@@ -74,9 +75,9 @@ func Load() (*Config, error) {
 	if err != nil || backup_max_versions < 1 {
 		return nil, fmt.Errorf("BACKUP_MAX_VERSIONS invalid: %s (need an integer >= 1)", getenv("BACKUP_MAX_VERSIONS", ""))
 	}
-	backup_timeout, err := time.ParseDuration(getenv("BACKUP_TIMEOUT", "30m"))
+	backup_timeout, err := time.ParseDuration(getenv("BACKUP_TIMEOUT", "2h"))
 	if err != nil || backup_timeout <= 0 {
-		return nil, fmt.Errorf("BACKUP_TIMEOUT invalid: %s (need a duration like 30m)", getenv("BACKUP_TIMEOUT", ""))
+		return nil, fmt.Errorf("BACKUP_TIMEOUT invalid: %s (need a duration like 2h)", getenv("BACKUP_TIMEOUT", ""))
 	}
 	backup_concurrency, err := strconv.Atoi(getenv("BACKUP_CONCURRENCY", "4"))
 	if err != nil || backup_concurrency < 1 {
@@ -105,6 +106,10 @@ func Load() (*Config, error) {
 	start_credits, err := strconv.Atoi(getenv("START_CREDITS", "0"))
 	if err != nil || start_credits < 0 || start_credits > 1_000_000 {
 		return nil, fmt.Errorf("START_CREDITS invalid: %s (need an integer from 0 to 1000000)", getenv("START_CREDITS", ""))
+	}
+	signups_per_day, err := strconv.Atoi(getenv("SIGNUPS_PER_DAY", "0"))
+	if err != nil || signups_per_day < 0 {
+		return nil, fmt.Errorf("SIGNUPS_PER_DAY invalid: %s (need an integer >= 0)", getenv("SIGNUPS_PER_DAY", ""))
 	}
 	trust_proxy, err := strconv.ParseBool(getenv("TRUST_PROXY", "false"))
 	if err != nil {
@@ -137,6 +142,7 @@ func Load() (*Config, error) {
 		InferConcurrency:  infer_concurrency,
 		InferTimeout:      infer_timeout,
 		StartCredits:      int64(start_credits),
+		SignupsPerDay:     signups_per_day,
 		TrustProxy:        trust_proxy,
 		BillingEnforce:    billing_enforce,
 		Passkeys:          passkeys,

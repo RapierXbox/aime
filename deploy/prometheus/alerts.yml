@@ -1,0 +1,33 @@
+# grafana lists them under alerting. nobody gets a message yet, that needs a contact point or an alertmanager
+groups:
+  - name: aime
+    rules:
+      - alert: BackendDown
+        expr: up{job="aime-backend"} == 0
+        for: 5m
+        annotations:
+          summary: prometheus gets no answer from the backend
+
+      - alert: ServerErrors
+        expr: sum(increase(aime_http_request_duration_seconds_count{status=~"5..", status!="507"}[15m])) > 10
+        annotations:
+          summary: more than 10 requests failed with a 5xx in 15 minutes, see docker logs aime-backend-1
+
+      # cleaning up, billing storage and removing leftover backup files. they run every hour or more often
+      - alert: JobStuck
+        expr: time() - aime_job_last_success_timestamp_seconds > 3 * 3600
+        annotations:
+          summary: "{{ $labels.job }} has not gone through for 3 hours, see docker logs aime-backend-1"
+
+      # not increase(): that misses the first one after a start
+      - alert: ServerFull
+        expr: >-
+          sum(aime_http_request_duration_seconds_count{status="507"})
+          > (sum(aime_http_request_duration_seconds_count{status="507"} offset 1h) or vector(0))
+        annotations:
+          summary: a backup was refused because all accounts together are at aime.backup.total_cap_gb
+
+      - alert: NotCharged
+        expr: sum(aime_billing_charge_failures_total) > (sum(aime_billing_charge_failures_total offset 1h) or vector(0))
+        annotations:
+          summary: a request was served but could not be booked
