@@ -99,8 +99,16 @@ beforeEach(() => {
           quantity: 7,
           cost_microcredits: 140,
         },
+        {
+          kind: "llm",
+          model: "standard",
+          unit: "tokens",
+          calls: 1,
+          quantity: 900,
+          cost_microcredits: 60,
+        },
       ],
-      total: { calls: 2, cost_microcredits: 140 },
+      total: { calls: 3, cost_microcredits: 200 },
     }),
   );
   vi.mocked(commands.aimeListDevices).mockResolvedValue(
@@ -118,6 +126,7 @@ it("shows balance and usage", async () => {
   expect(await screen.findByText("3 credits")).toBeTruthy();
   expect(await screen.findByText("Embedding")).toBeTruthy();
   expect(screen.getByText("7 tokens")).toBeTruthy();
+  expect(screen.getByText("Language model")).toBeTruthy();
 });
 
 it("keeps the login visible when the server cannot be reached", async () => {

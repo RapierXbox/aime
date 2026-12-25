@@ -13,6 +13,7 @@ const USAGE_KINDS: Record<string, string> = {
   embed: "Embedding",
   rerank: "Reranking",
   storage: "Backup storage",
+  llm: "Language model",
 };
 
 const number = new Intl.NumberFormat();

@@ -54,7 +54,7 @@ const (
 )
 
 type usageRow struct {
-	Kind             string `json:"kind"` // embed | rerank | storage
+	Kind             string `json:"kind"` // embed | rerank | storage | llm
 	Model            string `json:"model"`
 	Unit             string `json:"unit"` // tokens | mb_day
 	Calls            int64  `json:"calls"`
