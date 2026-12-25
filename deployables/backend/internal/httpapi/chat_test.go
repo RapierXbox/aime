@@ -132,9 +132,11 @@ func (a *testAPI) checkChat() {
 	if n := a.count("SELECT (SELECT coalesce(sum(cost_microcredits), 0) FROM llm_spend)::bigint - (SELECT coalesce(sum(cost_microcredits), 0) FROM usage_events WHERE kind = 'llm')::bigint"); n != 0 {
 		a.t.Errorf("llm_spend is off by %d", n)
 	}
+	a.chatMu.Lock() // a call that was hung up on may still be giving its place back
 	if len(a.chatSem) != 0 || len(a.chatting) != 0 {
 		a.t.Errorf("places are still taken: %d, %v", len(a.chatSem), a.chatting)
 	}
+	a.chatMu.Unlock()
 	logs := a.logs.String()
 	for _, secret := range []string{secretAsk, llmtest.Secret, llmKey, "be nice", "Grüße"} {
 		if strings.Contains(logs, secret) {
