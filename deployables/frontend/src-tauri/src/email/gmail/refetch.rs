@@ -122,16 +122,9 @@ impl GmailClient {
             .delegate(&mut self.quota.retrying(None).await)
             .doit()
             .await?;
-        let mut message = GmailClient::parse_message(message)?;
-        // the labels are the business of the sync, storing the mail would replace them
-        message.label_ids = sqlx::query_scalar(
-            "SELECT label_id FROM message_has_label WHERE account_id = ? AND provider_msg_id = ?",
-        )
-        .bind(self.account_id)
-        .bind(id)
-        .fetch_all(&self.db)
-        .await?;
-        self.repo.backfill_message(message).await
+        let message = GmailClient::parse_message(message)?;
+        // the labels are the business of the sync
+        self.repo.refill_message(message).await
     }
 
     async fn unqueue(&self, id: &str) -> Result<(), AppError> {
