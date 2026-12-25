@@ -37,13 +37,28 @@ const EmailAccEntry: React.FC<{ acc: ListEmailEntry }> = ({ acc }) => {
 
           <span className="font-medium mr-auto">{acc.name}</span>
 
-          <Button disabled={status === "syncing"} onClick={() => sync(acc.id)}>
-            {syncBtnText[status]}
-          </Button>
-          <Button variant="destructive" onClick={() => sync(acc.id, true)}>
-            Full Sync
-          </Button>
+          {acc.signed_out ? (
+            <AddGoogleAccount />
+          ) : (
+            <>
+              <Button
+                disabled={status === "syncing"}
+                onClick={() => sync(acc.id)}
+              >
+                {syncBtnText[status]}
+              </Button>
+              <Button variant="destructive" onClick={() => sync(acc.id, true)}>
+                Full Sync
+              </Button>
+            </>
+          )}
         </div>
+        {acc.signed_out && (
+          <p role="alert" className="text-xs text-destructive">
+            Signed out, the stored login could not be read. Your mail stays here.
+            Sign in as {acc.name} to sync and send again.
+          </p>
+        )}
 
         {progress !== null && (
           <div className="flex flex-col gap-1.5">

@@ -293,6 +293,8 @@ export type IoError = "NotFound" | "PermissionDenied" | "AlreadyExists" | "Conne
 export type ListEmailEntry = {
 	id: string,
 	name: string,
+	/**  the stored login could not be read at the start, only what is stored here can be shown */
+	signed_out: boolean,
 };
 
 export type ListMessages = {

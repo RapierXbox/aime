@@ -100,7 +100,7 @@ beforeEach(() => {
   });
   vi.mocked(commands.emailListAccounts).mockResolvedValue({
     status: "ok",
-    data: [{ id: "1", name: "me@example.com" }],
+    data: [{ id: "1", name: "me@example.com", signed_out: false }],
   });
 });
 afterEach(cleanup);
