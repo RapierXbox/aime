@@ -1,5 +1,4 @@
 import { Button } from "@/components/ui/button";
-import { useNavigationStore } from "@/lib/NavigationStore";
 
 // without accounts the sidebar would just be blank
 export default function AccountsStatus({
@@ -13,7 +12,6 @@ export default function AccountsStatus({
   empty: boolean;
   onRetry: () => void;
 }) {
-  const openSettings = useNavigationStore((s) => s.openSettings);
   if (pending)
     return <p role="status" className="px-2 text-xs text-muted-foreground">Loading accounts…</p>;
   if (failed)
@@ -25,13 +23,7 @@ export default function AccountsStatus({
         </Button>
       </div>
     );
+  // adding one is left to the welcome screen, which is up whenever there is none
   if (!empty) return null;
-  return (
-    <div className="flex flex-col items-start gap-2 px-2 text-xs text-muted-foreground">
-      No mail account yet
-      <Button size="sm" className="rounded-none" onClick={() => openSettings("account")}>
-        Add account
-      </Button>
-    </div>
-  );
+  return <p className="px-2 text-xs text-muted-foreground">No mail account yet</p>;
 }

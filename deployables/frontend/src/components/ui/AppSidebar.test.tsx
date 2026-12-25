@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, configure, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands } from "@/bindings";
-import { useNavigationStore } from "@/lib/NavigationStore";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { AppSidebar } from "./AppSidebar";
 
@@ -29,11 +28,11 @@ const show = () =>
 describe("AppSidebar", () => {
   afterEach(cleanup);
 
-  it("leads to the account settings while there is no account", async () => {
+  it("is not blank without an account and leaves adding one to the welcome screen", async () => {
     vi.mocked(commands.emailListAccounts).mockResolvedValue({ status: "ok", data: [] });
     show();
-    fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
-    expect(useNavigationStore.getState().settings).toBe("account");
+    await screen.findByText("No mail account yet");
+    expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
   });
 
   it("says when the accounts cannot be loaded", async () => {
