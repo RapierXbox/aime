@@ -609,7 +609,16 @@ async fn file_reopen_preserves_fields_and_pending_send_and_upgrade_preserves_mes
         "Existing"
     );
     pool.close().await;
-    std::fs::remove_file(path).unwrap();
+    // close can return before the last used connection is back in the pool, a second one closes it.
+    // windows refuses to delete the file until then
+    for _ in 0..500 {
+        pool.close().await;
+        if std::fs::remove_file(&path).is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!path.exists());
 }
 
 #[tokio::test]

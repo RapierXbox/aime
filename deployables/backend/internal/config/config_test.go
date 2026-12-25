@@ -27,6 +27,8 @@ func TestBadValuesStopTheStart(t *testing.T) {
 		{"BACKUP_CONCURRENCY", "many"},
 		{"BACKUP_ACCOUNT_CAP_GB", "-1"},
 		{"BACKUP_TOTAL_CAP_GB", "-1"},
+		{"BACKUP_ACCOUNT_CAP_GB", "8589934592"},
+		{"BACKUP_TOTAL_CAP_GB", "8589934592"},
 		{"AUTH_CONCURRENCY", "0"},
 		{"INFER_CONCURRENCY", "0"},
 		{"INFER_TIMEOUT", "0s"},
