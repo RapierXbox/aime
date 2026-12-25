@@ -57,11 +57,13 @@ postgres is dumped every night to `/var/backups/aime`, the last 14 days stay (`a
 
 `sudo /opt/aime/deploy/db-dump/restore.sh /var/backups/aime/aime-<day>.dump`
 
-the api is away for a few seconds. the database from before is kept under another name. backups that users made after the dump are not in it, and the backend deletes files it does not know when it starts, so copy the volume `aime_backup-data` first if you want to keep them.
+the api is away for a few seconds. the database from before is kept under another name, the script prints it, and with that name instead of a dump it goes back. backups that users made after the dump are not in it, and the backend deletes files it does not know when it starts, going back does not bring them back. to keep them copy the files first:
+
+`sudo cp -a /var/lib/docker/volumes/aime_backup-data/_data /var/backups/aime-backup-files`
 
 nothing of this leaves the server yet: the dumps and the volume `aime_backup-data` with the encrypted backups are on the same disk as the database. without a copy on another machine a broken disk takes everything.
 
-`vault_postgres_password` and `vault_grafana_admin_password` are only set when the volumes are new. to change one later, first change it in the running container (`ALTER ROLE aime PASSWORD '...'`, `grafana cli admin reset-admin-password`), then in the vault.
+`vault_postgres_password` and `vault_grafana_admin_password` are only set when the volumes are new. to change one later, first change it in the running container (`docker exec -it aime-db-1 psql -U aime -c '\password'`, `docker exec -it aime-grafana-1 grafana cli admin reset-admin-password <new one>`), then in the vault and deploy.
 
 ### Auth
 the auth conists of two main parts, both of which are pq. passkeys are an extra way to log in and are not, see below.

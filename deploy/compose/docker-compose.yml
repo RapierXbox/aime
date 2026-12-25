@@ -31,7 +31,8 @@ services:
     image: "postgres:18" # same as db, pg_dump must not be older than the server
     profiles: ["edge"]
     restart: unless-stopped
-    init: true # so it stops at once
+    init: true # so it stops at once, with the signal below
+    stop_signal: SIGTERM # the image says SIGINT, which bash sits out while it sleeps
     logging: *logging
     labels:
       aime.config-hash: ${CONFIG_HASH:-}

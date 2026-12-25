@@ -8,6 +8,8 @@ cd /dumps
 while true; do
   dump=aime-$(date -u +%F).dump
   if [[ ! -e $dump ]]; then
+    # left over when the container was killed in the middle of one
+    rm -f ./aime-*.dump.part
     # old ones only go when there is a new one
     if pg_dump --format custom --file "$dump.part" && mv "$dump.part" "$dump"; then
       echo "dumped the database to $dump"
