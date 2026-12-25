@@ -54,7 +54,7 @@ services:
         ipv4_address: 198.51.100.10
         ipv6_address: 2001:db8:2::10
       outside:
-        aliases: [proxy-outside]
+        aliases: [proxy-outside, broken-outside]
 
   alice:
     <<: *client

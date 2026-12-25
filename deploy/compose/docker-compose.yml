@@ -26,6 +26,38 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432" # local debugging only
 
+  # the only copy of accounts and credits apart from the volume of db, see the readme
+  db-dump:
+    image: "postgres:18" # same as db, pg_dump must not be older than the server
+    profiles: ["edge"]
+    restart: unless-stopped
+    init: true # so it stops at once, with the signal below
+    stop_signal: SIGTERM # the image says SIGINT, which bash sits out while it sleeps
+    logging: *logging
+    labels:
+      aime.config-hash: ${CONFIG_HASH:-}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: [bash, /dump.sh]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-aime}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-aime}
+      PGDATABASE: ${POSTGRES_DB:-aime}
+      KEEP_DAYS: ${DB_DUMP_KEEP_DAYS:-14}
+    volumes:
+      - ../db-dump/dump.sh:/dump.sh:ro
+      - ${DB_DUMP_DIR:-../../db-dumps}:/dumps
+    healthcheck: # the newest one is from today or yesterday
+      test: ["CMD-SHELL", "find /dumps -name 'aime-*.dump' -mmin -1560 | grep -q ."]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
   backend:
     build:
       context: ../../deployables/backend
@@ -47,9 +79,11 @@ services:
       EMBED_POOLING: ${EMBED_POOLING:-mean}
       BILLING_ENFORCE: ${BILLING_ENFORCE:-true}
       START_CREDITS: ${START_CREDITS:-0}
+      SIGNUPS_PER_DAY: ${SIGNUPS_PER_DAY:-0}
       TRUST_PROXY: "true" # only reachable through caddy
       BACKUP_DIR: /backups
       MAX_BACKUP_MB: ${MAX_BACKUP_MB:-5000}
+      BACKUP_ACCOUNT_CAP_GB: ${BACKUP_ACCOUNT_CAP_GB:-5}
       BACKUP_TOTAL_CAP_GB: ${BACKUP_TOTAL_CAP_GB:-0}
       PASSKEY_RP_ID: ${PASSKEY_RP_ID:-} # empty = passkeys are off
       PASSKEY_ORIGINS: ${PASSKEY_ORIGINS:-}
@@ -109,6 +143,7 @@ services:
     security_opt: [no-new-privileges:true]
     volumes:
       - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
     expose:
       - "9090" # internal only

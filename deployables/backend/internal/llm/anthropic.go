@@ -27,6 +27,7 @@ func newAnthropic(b config.LLMBackend) *anthropicBackend {
 		// that lie around in the environment
 		option.WithoutEnvironmentDefaults(),
 		option.WithAPIKey(b.Key),
+		option.WithHTTPClient(httpClient),
 		option.WithMaxRetries(0), // see Model.Chat
 		option.WithStreamIdleTimeout(stallTimeout),
 	}
@@ -111,7 +112,7 @@ func anthropicStop(reason anthropic.StopReason) Stop {
 
 // billedRefusal is about a refusal before any output, one in the middle of an answer is always billed.
 // the usage looks the same either way:
-// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/pricing
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/pricing
 func billedRefusal(category anthropic.RefusalStopDetailsCategory) bool {
 	switch category {
 	case "", anthropic.RefusalStopDetailsCategoryCyber, anthropic.RefusalStopDetailsCategoryCryptanalysis, anthropic.RefusalStopDetailsCategoryGeneralHarms:

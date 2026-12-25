@@ -127,6 +127,16 @@ func TestSignUpInput(t *testing.T) {
 	a.want(409, "POST", "/v1/accounts", "", obj{"email": strings.ToUpper(d.email), "password": testPassword})
 }
 
+func TestSignUpLimit(t *testing.T) {
+	a := newTestAPI(t, func(c *config.Config) { c.SignupsPerDay = 2 })
+	account := func(email, password string) obj { return obj{"email": email, "password": password} }
+	a.want(400, "POST", "/v1/accounts", "", account("a@example.com", "short")) // does not count
+	a.want(201, "POST", "/v1/accounts", "", account("a@example.com", testPassword))
+	a.want(201, "POST", "/v1/accounts", "", account("b@example.com", testPassword))
+	a.want(429, "POST", "/v1/accounts", "", account("c@example.com", testPassword))
+	a.want(200, "POST", "/v1/auth/password", "", account("a@example.com", testPassword)) // login goes on
+}
+
 func TestLoginDoesNotTellWhichPartIsWrong(t *testing.T) {
 	a := newTestAPI(t, nil)
 	d := a.signUp()

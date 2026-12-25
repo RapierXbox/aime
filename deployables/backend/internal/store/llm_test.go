@@ -265,10 +265,19 @@ func TestLostHoldsAreBookedInFull(t *testing.T) {
 	st, db := testdb.Open(t)
 	ctx := context.Background()
 	id := richAccount(t, st, "a@example.com", 1000)
-	if _, err := st.OpenHold(ctx, id, hold(300), noCaps); err != nil {
+	sent, err := st.OpenHold(ctx, id, hold(300), noCaps)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := st.SettleLostHolds(ctx); n != 0 || err != nil {
+	if err := st.MarkHoldSent(ctx, id, sent); err != nil {
+		t.Fatal(err)
+	}
+	// and one that broke off before the call went out
+	unsent, err := st.OpenHold(ctx, id, hold(100), noCaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _, _, err := st.SettleLostHolds(ctx); n != 0 || err != nil {
 		t.Fatalf("a running call was settled: %d, %v", n, err)
 	}
 	if _, err := db.Exec(ctx, "UPDATE llm_holds SET expires_at = now() - interval '1 second'"); err != nil {
@@ -279,7 +288,7 @@ func TestLostHoldsAreBookedInFull(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			if _, _, err := st.SettleLostHolds(ctx); err != nil {
+			if _, _, _, err := st.SettleLostHolds(ctx); err != nil {
 				t.Error(err)
 			}
 		})
@@ -290,6 +299,9 @@ func TestLostHoldsAreBookedInFull(t *testing.T) {
 	}
 	if n := number(t, db, "SELECT count(*) FROM llm_holds"); n != 0 {
 		t.Errorf("%d holds are left", n)
+	}
+	if err := st.MarkHoldSent(ctx, id, unsent); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a call could go out on a hold that was given back: %v", err)
 	}
 	checkBooks(t, db)
 }

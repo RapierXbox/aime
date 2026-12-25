@@ -1,5 +1,7 @@
 package llm
 
+import "golang.org/x/text/unicode/norm"
+
 const (
 	perPrice = 1_000_000 // prices are per million tokens
 
@@ -13,12 +15,15 @@ const (
 
 // inputBound is never below what the backend counts: a token is at least one byte of the text
 func inputBound(req Request) int64 {
-	n := overheadTokens + len(req.System)
+	n := overheadTokens + textBound(req.System)
 	for _, msg := range req.Messages {
-		n += overheadMessageTokens + len(msg.Text)
+		n += overheadMessageTokens + textBound(msg.Text)
 	}
 	return int64(n)
 }
+
+// textBound: some tokenizers rewrite the text first (nfkc), and a few letters grow a lot by that
+func textBound(s string) int { return max(len(s), len(norm.NFKC.String(s))) }
 
 // WorstCost is the most a call can cost, that much is put on hold before it starts
 func (m *Model) WorstCost(req Request) int64 {

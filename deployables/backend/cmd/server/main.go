@@ -163,17 +163,27 @@ func runJanitor(ctx context.Context, st *store.Store, m *metrics.Metrics, logger
 			m.AddPurged("passkey_flows", purged.PasskeyFlows)
 			logger.Info("janitor purged expired rows", "challanges", purged.Challenges, "enrollment_tokens", purged.EnrollmentTokens, "sessions", purged.Sessions, "passkey_flows", purged.PasskeyFlows)
 		}
-		if holds, cost, err := st.SettleLostHolds(purgeCtx); err != nil && ctx.Err() == nil {
-			logger.Error("settling lost chat calls failed", "error", err)
-		} else if holds > 0 {
+		holds, cost, released, holdsErr := st.SettleLostHolds(purgeCtx)
+		if holdsErr != nil && ctx.Err() == nil {
+			logger.Error("settling lost chat calls failed", "error", holdsErr)
+		}
+		if holds > 0 { // some may be booked even if others failed
 			m.AddPurged("llm_holds", holds)
 			m.AddCharged("llm", cost)
 			logger.Warn("chat calls were lost in a crash or restart, their holds are booked in full", "calls", holds, "microcredits", cost)
 		}
-		if counts, err := st.TableCounts(purgeCtx); err != nil && ctx.Err() == nil {
-			logger.Error("table counts failed", "error", err)
-		} else if err == nil {
+		if released > 0 {
+			m.AddPurged("llm_holds", released)
+			logger.Warn("chat calls were lost before they were sent, their holds are given back", "calls", released)
+		}
+		counts, countErr := st.TableCounts(purgeCtx)
+		if countErr != nil && ctx.Err() == nil {
+			logger.Error("table counts failed", "error", countErr)
+		} else if countErr == nil {
 			m.SetTableCounts(metrics.TableCounts(counts))
+		}
+		if err == nil && holdsErr == nil && countErr == nil {
+			m.JobSucceeded(metrics.JobJanitor)
 		}
 		cancel()
 		select {
@@ -197,6 +207,9 @@ func runStorageBilling(ctx context.Context, ledger *billing.Ledger, m *metrics.M
 			logger.Error("storage billing failed", "error", err)
 		} else if rep.Accounts > 0 {
 			logger.Info("storage billing pass", "accounts", rep.Accounts, "microcredits", rep.Microcredits)
+		}
+		if err == nil {
+			m.JobSucceeded(metrics.JobStorageBilling)
 		}
 		select {
 		case <-ctx.Done():
@@ -264,5 +277,8 @@ func sweepBackups(ctx context.Context, st *store.Store, dir *blobs.Dir, minAge t
 	if res.Files > 0 {
 		m.AddSwept(res.Files, res.Bytes)
 		logger.Info("backup sweep removed orphans", "files", res.Files, "bytes", res.Bytes)
+	}
+	if err == nil && orphans == 0 {
+		m.JobSucceeded(metrics.JobBackupSweep)
 	}
 }

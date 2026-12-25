@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,5 +275,32 @@ func TestCostsStayInRange(t *testing.T) {
 	m.InputPrice = 1 // never rounded down to nothing
 	if _, cost := m.Cost(ask("x"), Result{Usage: Usage{Input: 1}}); cost != 1 {
 		t.Errorf("one token costs %d, want 1", cost)
+	}
+}
+
+// the sdk has the key in a header that go does not drop on the way to another host
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	for _, format := range []string{config.LLMAnthropic, config.LLMOpenAI} {
+		t.Run(format, func(t *testing.T) {
+			var calls atomic.Int32
+			other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+			defer other.Close()
+			redirect := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+			defer redirect.Close()
+
+			if _, _, err := run(t, testModel(format, redirect.URL), ask("hello")); err == nil {
+				t.Error("no error")
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("the other server got %d calls", n)
+			}
+		})
+	}
+}
+
+func TestInputBoundOfTextThatGrows(t *testing.T) {
+	grows := strings.Repeat(string(rune(0xFDFA)), 10) // 3 bytes, 33 after nfkc
+	if got, plain := inputBound(ask(grows)), inputBound(ask(strings.Repeat("a", len(grows)))); got != plain+300 {
+		t.Errorf("got %d, the same number of plain bytes is %d", got, plain)
 	}
 }

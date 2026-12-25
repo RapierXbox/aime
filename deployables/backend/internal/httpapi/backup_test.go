@@ -3,7 +3,10 @@ package httpapi
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -138,19 +141,142 @@ func TestStorageQuotaNeedsCredits(t *testing.T) {
 	a.mustUpload(d, 0)
 }
 
-func TestServerCapIsCheckedBeforeTheUpload(t *testing.T) {
-	a := newTestAPI(t, func(c *config.Config) { c.BackupTotalCapGB = 1 })
+func TestAccountStorageLimit(t *testing.T) {
+	a := newTestAPI(t, func(c *config.Config) { c.BackupAccountGB = 1 })
+	d, other := a.signUp(), a.signUp()
+	list := func() obj { return a.want(200, "GET", "/v1/backups", d.token, nil) }
+	full := func(d testDevice) {
+		t.Helper()
+		status, res := a.upload(d, 10, 0)
+		if msg, _ := res["error"].(string); status != 409 || !strings.HasPrefix(msg, "backup limit of 1 GB") {
+			t.Errorf("got %d %v, want 409 and the limit", status, res)
+		}
+	}
+
+	first, _ := a.mustUpload(d, 0)
+	a.exec("UPDATE backups SET size_bytes = (1 << 30) - 10")
+	second, _ := a.mustUpload(d, 0) // fits to the byte
+	if res := list(); res["storage_limit_bytes"].(float64) != 1<<30 || res["storage_used_bytes"].(float64) != 1<<30 {
+		t.Errorf("list: %v", res)
+	}
+	full(d)
+	if files := a.blobFiles(); len(files) != 2 {
+		t.Errorf("%d files, want 2", len(files))
+	}
+	a.mustUpload(other, 0) // has a limit of its own
+
+	// far above it, like an account from before there was a limit: everything but uploading works
+	a.exec("UPDATE backups SET size_bytes = 5::bigint << 30 WHERE account_id = $1", d.account)
+	full(d)
+	a.want(200, "GET", fmt.Sprintf("/v1/backups/%d", second), d.token, nil)
+	a.want(204, "DELETE", fmt.Sprintf("/v1/backups/%d", first), d.token, nil)
+	full(d)
+	a.want(204, "DELETE", fmt.Sprintf("/v1/backups/%d", second), d.token, nil)
+	a.mustUpload(d, 0)
+}
+
+func TestNoLimitsMeansNoLimit(t *testing.T) {
+	a := newTestAPI(t, nil)
 	d := a.signUp()
 	a.mustUpload(d, 0)
-	a.exec("UPDATE backups SET size_bytes = 1 << 30")
+	a.exec("UPDATE backups SET size_bytes = 1::bigint << 50")
+	a.mustUpload(d, 0)
+	if limit, ok := a.want(200, "GET", "/v1/backups", d.token, nil)["storage_limit_bytes"]; ok {
+		t.Errorf("there is a limit of %v", limit)
+	}
+}
 
-	// the answer must not wait for the whole body. a part of it is sent because some go versions
-	// read up to 256 KiB before they answer
-	conn := a.rawUpload(d, 1<<20)
-	defer func() { _ = conn.Close() }()
-	go func() { _, _ = conn.Write(make([]byte, 300<<10)) }()
-	if line := readStatus(t, conn, 5*time.Second); !strings.Contains(line, "507") {
+func TestLimitsAreCheckedBeforeTheUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*config.Config)
+		size   int
+		want   string
+	}{
+		{"server is full", func(c *config.Config) { c.BackupTotalCapGB = 1 }, 1 << 20, "507"},
+		{"account is full", func(c *config.Config) { c.BackupAccountGB = 1 }, 1 << 20, "409"},
+		{"larger than an account may be", func(c *config.Config) { c.BackupAccountGB, c.MaxBackupMB = 1, 5000 }, 1<<30 + 1, "413"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestAPI(t, tc.change)
+			d := a.signUp()
+			a.mustUpload(d, 0)
+			a.exec("UPDATE backups SET size_bytes = 1 << 30")
+
+			// the answer must not wait for the whole body. a part of it is sent because some go versions
+			// read up to 256 KiB before they answer
+			conn := a.rawUpload(d, tc.size)
+			defer func() { _ = conn.Close() }()
+			go func() { _, _ = conn.Write(make([]byte, 300<<10)) }()
+			if line := readStatus(t, conn, 5*time.Second); !strings.Contains(line, tc.want) {
+				t.Errorf("got %q, want %s", line, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunningUploadsCountForTheServerCap(t *testing.T) {
+	a := newTestAPI(t, func(c *config.Config) { c.BackupTotalCapGB, c.MaxBackupMB = 1, 5000 })
+	first, second := a.signUp(), a.signUp()
+
+	running := a.rawUpload(first, 700<<20)
+	defer func() { _ = running.Close() }()
+	for deadline := time.Now().Add(5 * time.Second); len(a.uploadSem) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload did not start")
+		}
+	}
+	refused := a.rawUpload(second, 700<<20)
+	defer func() { _ = refused.Close() }()
+	go func() { _, _ = refused.Write(make([]byte, 300<<10)) }()
+	if line := readStatus(t, refused, 5*time.Second); !strings.Contains(line, "507") {
 		t.Errorf("got %q, want 507", line)
+	}
+	a.mustUpload(second, 0) // still fits next to the first one
+
+	// a client that hangs up gives its space back
+	_ = running.Close()
+	for deadline := time.Now().Add(10 * time.Second); len(a.uploadSem) != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload did not end")
+		}
+	}
+	a.uploadMu.Lock()
+	defer a.uploadMu.Unlock()
+	if len(a.uploading) != 0 {
+		t.Errorf("still counted: %v", a.uploading)
+	}
+}
+
+func TestTheDeclaredLengthIsAllThereIs(t *testing.T) {
+	a := newTestAPI(t, func(c *config.Config) { c.BackupAccountGB = 1 })
+	d := a.signUp()
+
+	req, err := http.NewRequest("POST", a.url+"/v1/backups", io.MultiReader(strings.NewReader("no length, so it is sent in chunks")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+d.token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != 411 {
+		t.Errorf("without a length: %d, want 411", res.StatusCode)
+	}
+
+	// the http server cuts the body off there, the handler must not rely on that
+	req = httptest.NewRequest("POST", "/v1/backups", strings.NewReader(strings.Repeat("x", 1000)))
+	req.ContentLength = 10
+	req.Header.Set("Authorization", "Bearer "+d.token)
+	rec := httptest.NewRecorder()
+	a.Routes().ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Errorf("longer than declared: %d, want 400", rec.Code)
+	}
+	if files := a.blobFiles(); len(files) != 0 {
+		t.Errorf("refused uploads left %v", files)
 	}
 }
 

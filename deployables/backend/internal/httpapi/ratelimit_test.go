@@ -62,6 +62,20 @@ func TestLimiterStaysClosedWhenFull(t *testing.T) {
 	}
 }
 
+func TestSignupsPerDay(t *testing.T) {
+	l := newSignupLimiter(20)
+	now := time.Now()
+	if n := allowed(l, 50, now, same("192.0.2.1")); n != 20 {
+		t.Errorf("%d accounts at once, want 20", n)
+	}
+	if n := allowed(l, 50, now.Add(12*time.Hour), same("192.0.2.1")); n != 10 {
+		t.Errorf("%d more after half a day, want 10", n)
+	}
+	if n := allowed(l, 50, now.Add(12*time.Hour), same("192.0.2.2")); n != 20 {
+		t.Errorf("another address got %d, want its own 20", n)
+	}
+}
+
 func TestClientIP(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

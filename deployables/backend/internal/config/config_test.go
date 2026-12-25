@@ -12,7 +12,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.LLM != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second {
+	if !c.BillingEnforce || c.StartCredits != 0 || c.TrustProxy || c.Passkeys != nil || c.LLM != nil || c.Backend != "onnx" || c.Env != "dev" || c.InferTimeout != 30*time.Second || c.BackupAccountGB != 5 || c.SignupsPerDay != 0 {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 }
@@ -25,13 +25,17 @@ func TestBadValuesStopTheStart(t *testing.T) {
 		{"BACKUP_MAX_VERSIONS", "-1"},
 		{"BACKUP_TIMEOUT", "30"},
 		{"BACKUP_CONCURRENCY", "many"},
+		{"BACKUP_ACCOUNT_CAP_GB", "-1"},
 		{"BACKUP_TOTAL_CAP_GB", "-1"},
+		{"BACKUP_ACCOUNT_CAP_GB", "8589934592"},
+		{"BACKUP_TOTAL_CAP_GB", "8589934592"},
 		{"AUTH_CONCURRENCY", "0"},
 		{"INFER_CONCURRENCY", "0"},
 		{"INFER_TIMEOUT", "0s"},
 		{"START_CREDITS", "-1"},
 		{"START_CREDITS", "2.5"},
 		{"START_CREDITS", "1000001"},
+		{"SIGNUPS_PER_DAY", "-1"},
 		{"TRUST_PROXY", "maybe"},
 		{"BILLING_ENFORCE", "maybe"},
 		{"LLM_ACCOUNT_DAY_CREDITS", "0"},

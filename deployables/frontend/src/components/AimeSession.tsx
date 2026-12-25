@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { events, type BackupStatus } from "@/bindings";
+import LogOutDialog from "@/components/LogOutDialog";
 import { useAuthStore } from "@/lib/AuthStore";
 import { qk } from "@/lib/queryKeys";
 
@@ -38,5 +39,5 @@ export default function AimeSession() {
       queryClient.removeQueries({ queryKey: qk.aime });
   }, [status, queryClient]);
 
-  return null;
+  return <LogOutDialog />;
 }

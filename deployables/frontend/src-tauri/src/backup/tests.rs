@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering::SeqCst},
-        Arc, Mutex,
+        Arc, Mutex, Once,
     },
     time::Duration,
 };
@@ -32,12 +32,16 @@ pub struct TestDir(pub PathBuf);
 impl TestDir {
     pub fn new() -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
+        static SWEEP: Once = Once::new();
+        SWEEP.call_once(remove_leftovers);
         let name = format!(
             "aime-backup-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, SeqCst)
         );
         let dir = std::env::temp_dir().join(name);
+        // a process id comes back, and its folder can still be there
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -49,13 +53,50 @@ impl Drop for TestDir {
     }
 }
 
+/// Windows keeps a database that is open, and a test cannot wait for every connection to be closed
+/// before its folder is dropped. So a later run deletes what is left. Not at once, another run can
+/// be going on.
+fn remove_leftovers() {
+    let old = |it: &fs::DirEntry| {
+        let changed = it.metadata().and_then(|meta| meta.modified());
+        changed.is_ok_and(|at| {
+            at.elapsed()
+                .is_ok_and(|age| age > Duration::from_secs(3600))
+        })
+    };
+    for entry in fs::read_dir(std::env::temp_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        // only names as made above, a process id and a count
+        let ours = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("aime-backup-"))
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(id, count)| id.parse::<u32>().is_ok() && count.parse::<u32>().is_ok());
+        if ours && old(&entry) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 #[derive(Default)]
 struct Stored {
     backups: Vec<(ServerBackup, Vec<u8>)>,
     versions: i64,
     downloads: u32,
+    /// in bytes, for all backups together
+    limit: Option<i64>,
     /// answers the next upload or download with this instead
     fail_next: Option<AimeError>,
+}
+
+impl Stored {
+    fn used(&self) -> i64 {
+        self.backups.iter().map(|it| it.0.size_bytes).sum()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -68,7 +109,8 @@ impl BackupServer for Server {
         Ok(ServerBackups {
             backups: stored.backups.iter().rev().map(|it| it.0.clone()).collect(),
             next_version: stored.versions + 1,
-            storage_used_bytes: stored.backups.iter().map(|it| it.0.size_bytes).sum(),
+            storage_used_bytes: stored.used(),
+            storage_limit_bytes: stored.limit,
         })
     }
 
@@ -81,6 +123,10 @@ impl BackupServer for Server {
             return Err(AimeError::BackupConflict);
         }
         let blob = fs::read(&backup.file).unwrap();
+        let used = stored.used() + blob.len() as i64;
+        if stored.limit.is_some_and(|limit| used > limit) {
+            return Err(AimeError::AccountFull);
+        }
         progress(blob.len() as u64);
         stored.versions += 1;
         let backup = ServerBackup {
@@ -504,6 +550,42 @@ async fn an_interrupted_transfer_leaves_nothing_behind() {
     laptop.backups.restore(laptop.newest().await).await.unwrap();
 }
 
+/// The app never makes room on its own, the old backup may be the only good one
+#[tokio::test]
+async fn a_full_account_goes_on_once_the_user_deletes_a_backup() {
+    let (server, laptop, _) = one_backup().await;
+    let limit = {
+        let mut stored = server.0.lock().unwrap();
+        let limit = stored.used() * 3 / 2;
+        stored.limit = Some(limit);
+        limit
+    };
+    let old = laptop.newest().await;
+    assert_eq!(laptop.backups.create().await, Err(AimeError::AccountFull));
+    let list = laptop.backups.list().await.unwrap();
+    assert_eq!(list.storage_limit_bytes, Some(limit));
+    assert_eq!(list.backups.len(), 1);
+    laptop.backups.restore(old).await.unwrap();
+
+    laptop.backups.delete(old).await.unwrap();
+    laptop.backups.create().await.unwrap();
+    assert_ne!(laptop.newest().await, old);
+}
+
+#[tokio::test]
+async fn leaving_a_computer_removes_the_key_and_every_copy() {
+    let (_server, laptop, _) = one_backup().await;
+    laptop.backups.restore(laptop.newest().await).await.unwrap();
+    assert!(!laptop.copies().is_empty());
+
+    laptop.backups.remove_local().unwrap();
+    assert!(laptop.copies().is_empty());
+    assert!(!laptop.backups.status().unwrap().enabled);
+    assert!(laptop.keyring.load().unwrap().is_none());
+    // the mail in use is not a copy
+    assert_eq!(laptop.mails().await, ["hello"]);
+}
+
 #[tokio::test]
 async fn only_one_backup_or_restore_runs() {
     let (_server, laptop, _) = one_backup().await;
@@ -775,7 +857,9 @@ async fn end_to_end_with_a_real_backend() {
         }
         assert!(made < 50, "there is no limit");
     };
-    assert_eq!(refused, AimeError::BackupLimit);
+    // whichever comes first, BACKUP_MAX_VERSIONS or BACKUP_ACCOUNT_CAP_GB
+    let limits = [AimeError::BackupLimit, AimeError::AccountFull];
+    assert!(limits.contains(&refused), "{refused:?}");
     laptop.backups.delete(list[1].id).await.unwrap();
     laptop.backups.delete(list[1].id).await.unwrap();
     desktop

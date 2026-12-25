@@ -69,6 +69,7 @@ impl From<ApiError> for AimeError {
             // a 404 from a proxy or a wrong url must not look like a removed device
             StatusCode::NOT_FOUND if message == "unknown device" => Self::UnknownDevice,
             StatusCode::NOT_FOUND if message == "unknown backup" => Self::BackupGone,
+            StatusCode::CONFLICT if message.starts_with("backup limit of") => Self::AccountFull,
             StatusCode::CONFLICT if message.starts_with("backup limit") => Self::BackupLimit,
             StatusCode::CONFLICT if message.starts_with("version") => Self::BackupConflict,
             StatusCode::PAYLOAD_TOO_LARGE => Self::BackupTooBig,

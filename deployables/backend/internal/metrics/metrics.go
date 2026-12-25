@@ -41,6 +41,7 @@ type Metrics struct {
 	// auth + background loops
 	authEvents          *prometheus.CounterVec // event
 	janitorPurged       *prometheus.CounterVec // table
+	jobLastSuccess      *prometheus.GaugeVec   // job
 	storageBillAccounts prometheus.Counter
 	storageBillCredits  prometheus.Counter
 
@@ -95,6 +96,10 @@ func New() *Metrics {
 
 	m.authEvents = counter("auth", "events_total", "auth flow events", "event")
 	m.janitorPurged = counter("janitor", "purged_total", "expired rows deleted", "table")
+	m.jobLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "aime", Subsystem: "job", Name: "last_success_timestamp_seconds", Help: "when a background job last went through without an error, the start of the server before that"}, []string{"job"})
+	for _, job := range []string{JobJanitor, JobStorageBilling, JobBackupSweep} {
+		m.JobSucceeded(job)
+	}
 	m.storageBillAccounts = prometheus.NewCounter(prometheus.CounterOpts{Namespace: "aime", Subsystem: "storage_billing", Name: "accounts_total", Help: "accounts processed by the storage biller"})
 	m.storageBillCredits = prometheus.NewCounter(prometheus.CounterOpts{Namespace: "aime", Subsystem: "storage_billing", Name: "microcredits_total", Help: "microcredits charged for storage"})
 
@@ -116,7 +121,7 @@ func New() *Metrics {
 		m.inferDuration, m.inferQueueWait, m.inferInflight, m.inferTokens, m.inferBatch,
 		m.llmDuration, m.llmTokens, m.llmInflight,
 		m.billingCharged, m.billingRejected, m.billingFailed,
-		m.authEvents, m.janitorPurged, m.storageBillAccounts, m.storageBillCredits,
+		m.authEvents, m.janitorPurged, m.jobLastSuccess, m.storageBillAccounts, m.storageBillCredits,
 		m.backupOps, m.backupBytes, m.backupSweptFiles, m.backupSweptBytes,
 		m.accounts, m.devices, m.sessions, m.backups, m.backupBytesStored,
 	)
@@ -197,6 +202,15 @@ func (m *Metrics) IncAuth(event string) { m.authEvents.WithLabelValues(event).In
 func (m *Metrics) AddPurged(table string, n int64) {
 	m.janitorPurged.WithLabelValues(table).Add(float64(n))
 }
+
+// jobs that run on their own, nobody notices when one of them stops working
+const (
+	JobJanitor        = "janitor"
+	JobStorageBilling = "storage_billing"
+	JobBackupSweep    = "backup_sweep"
+)
+
+func (m *Metrics) JobSucceeded(job string) { m.jobLastSuccess.WithLabelValues(job).SetToCurrentTime() }
 
 // --- backups ---
 

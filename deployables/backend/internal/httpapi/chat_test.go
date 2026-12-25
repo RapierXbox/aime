@@ -15,12 +15,38 @@ import (
 
 	"github.com/rapierxbox/aime/backend/internal/config"
 	"github.com/rapierxbox/aime/backend/internal/llm/llmtest"
+	"github.com/rapierxbox/aime/backend/internal/store"
+	"github.com/rapierxbox/aime/backend/internal/testdb"
 )
 
 const (
 	llmKey    = "llm-key-of-the-server"
 	secretAsk = "the question nobody may log"
 )
+
+// dozens of calls that queue for the same account are slow on a slow machine
+func init() { holdTimeout = time.Minute }
+
+// the database takes the hold, but the server never hears that it did
+func TestHoldWithALostAnswerIsGivenBack(t *testing.T) {
+	srv := llmtest.Anthropic(t, llmtest.Always(llmtest.Answer{Text: []string{"hi"}, Input: 1, Output: 1}))
+	a := newTestAPI(t, withLLM(srv, nil, nil))
+	d := a.signUp()
+	url, loseNextCommit := testdb.LoseCommit(t, a.db.Config().ConnString())
+	st, err := store.Open(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	a.Store = st
+
+	loseNextCommit()
+	a.want(500, "POST", "/v1/chat", d.token, question("standard", false))
+	if b := a.balance(d.account); b != 1_000_000 || len(srv.Calls()) != 0 {
+		t.Errorf("the balance is %d after %d calls", b, len(srv.Calls()))
+	}
+	a.checkChat()
+}
 
 // withLLM has two models on the two formats: "standard" and "small". a token costs 1 uC on the way in and 10
 // on the way out, so an answer of at most 100 tokens has about 1000 + 1100 uC on hold
@@ -463,7 +489,7 @@ func TestCrashDuringAChat(t *testing.T) {
 		t.Errorf("%d on hold, the balance is %d", held, b)
 	}
 	a.exec("UPDATE llm_holds SET expires_at = now() - interval '1 second'")
-	if n, cost, err := a.Store.SettleLostHolds(t.Context()); n != 1 || cost != held || err != nil {
+	if n, cost, _, err := a.Store.SettleLostHolds(t.Context()); n != 1 || cost != held || err != nil {
 		t.Errorf("settled %d for %d, %v", n, cost, err)
 	}
 	a.checkChat()
@@ -494,4 +520,28 @@ func TestHeartbeatWhileTheModelThinks(t *testing.T) {
 	}
 	a.want(200, "POST", "/v1/chat", d.token, question("small", false))
 	a.checkChat()
+}
+
+type deadlines struct {
+	*httptest.ResponseRecorder
+	write []time.Time
+}
+
+func (d *deadlines) SetReadDeadline(time.Time) error { return nil }
+
+func (d *deadlines) SetWriteDeadline(t time.Time) error {
+	d.write = append(d.write, t)
+	return nil
+}
+
+func TestSlowReaderCannotHoldACallPastItsEnd(t *testing.T) {
+	w := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+	until := time.Now().Add(time.Second)
+	c := &chatWriter{w: w, rc: http.NewResponseController(w), stream: true, until: until}
+	c.event("text", map[string]string{"text": "a"})
+	c.until = time.Now().Add(time.Hour)
+	c.event("text", map[string]string{"text": "b"})
+	if len(w.write) != 2 || !w.write[0].Equal(until) || time.Until(w.write[1]) > chatWriteTimeout {
+		t.Errorf("write deadlines %v, the call ends at %v", w.write, until)
+	}
 }

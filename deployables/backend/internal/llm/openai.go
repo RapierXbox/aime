@@ -22,12 +22,7 @@ type openaiBackend struct {
 }
 
 func newOpenAI(b config.LLMBackend) *openaiBackend {
-	return &openaiBackend{
-		url: b.URL + "/chat/completions",
-		key: b.Key,
-		// a redirect would carry the prompt to a server that is not in the settings
-		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}
+	return &openaiBackend{url: b.URL + "/chat/completions", key: b.Key, client: httpClient}
 }
 
 type openaiMessage struct {

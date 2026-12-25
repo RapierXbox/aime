@@ -27,6 +27,9 @@ const (
 	chatWriteTimeout = 30 * time.Second // for one piece, a client that takes longer is gone
 )
 
+// holdTimeout is for the two writes before a call. a variable for the tests
+var holdTimeout = chargeTimeout
+
 // chatHeartbeat keeps every proxy on the way from giving up while the model thinks. a variable for the tests
 var chatHeartbeat = 15 * time.Second
 
@@ -157,6 +160,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	worst := model.WorstCost(req)
 	hold, err := s.openHold(ctx, accountID, model, worst)
 	if err != nil {
+		if hold != 0 { // the commit may have gone through without us hearing of it
+			s.releaseHold(ctx, accountID, hold)
+		}
 		s.writeHoldError(w, err)
 		return
 	}
@@ -167,7 +173,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Profile = s.chatProfile(ctx, accountID, model)
-	answer := &chatWriter{w: w, rc: http.NewResponseController(w), stream: body.Stream}
+
+	// from here on a hold that gets lost is booked in full
+	if err := s.markSent(ctx, accountID, hold); err != nil {
+		s.releaseHold(ctx, accountID, hold)
+		s.writeHoldError(w, err)
+		return
+	}
+
+	answer := &chatWriter{w: w, rc: http.NewResponseController(w), stream: body.Stream,
+		until: time.Now().Add(s.Cfg.LLM.Timeout + chatWriteTimeout)}
 	res, err := s.runChat(ctx, model, req, answer)
 	if err != nil {
 		level := s.Log.Warn
@@ -255,7 +270,7 @@ func (s *Server) acquireChat(accountID int64) (release func(), status int) {
 // --- credits ---
 
 func (s *Server) openHold(ctx context.Context, accountID int64, m *llm.Model, cost int64) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, chargeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, holdTimeout)
 	defer cancel()
 	cfg := s.Cfg.LLM
 	return s.Store.OpenHold(ctx, accountID,
@@ -265,6 +280,12 @@ func (s *Server) openHold(ctx context.Context, accountID int64, m *llm.Model, co
 			Day:        cfg.DayCredits * billing.Credit,
 			Month:      cfg.MonthCredits * billing.Credit,
 		})
+}
+
+func (s *Server) markSent(ctx context.Context, accountID, hold int64) error {
+	ctx, cancel := context.WithTimeout(ctx, holdTimeout)
+	defer cancel()
+	return s.Store.MarkHoldSent(ctx, accountID, hold)
 }
 
 func (s *Server) writeHoldError(w http.ResponseWriter, err error) {
@@ -325,7 +346,8 @@ func (s *Server) settleHold(ctx context.Context, accountID, hold, worst int64, m
 func (s *Server) releaseHold(ctx context.Context, accountID, hold int64) {
 	ctx, cancel := context.WithTimeout(ctx, settleTimeout)
 	defer cancel()
-	if err := s.Store.ReleaseHold(ctx, accountID, hold); err != nil {
+	// not found: it never got into the database, or the account is gone
+	if err := s.Store.ReleaseHold(ctx, accountID, hold); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.Metrics.IncChargeFailure(kindLLM)
 		s.Log.Error("failed to release a chat call", "error", err, "account_id", accountID, "hold", hold)
 	}
@@ -391,6 +413,9 @@ type chatWriter struct {
 	rc     *http.ResponseController
 	stream bool
 	text   strings.Builder // only without stream
+	// no write goes past it. a client that reads very slowly would hold the call, and its place among the
+	// calls at once, far longer than the timeout and the hold last
+	until time.Time
 
 	mu   sync.Mutex // the heartbeat writes from its own goroutine
 	open bool
@@ -457,7 +482,11 @@ func (c *chatWriter) write(event string) {
 // the request in the middle of the answer
 func (c *chatWriter) extend() {
 	_ = c.rc.SetReadDeadline(time.Time{})
-	_ = c.rc.SetWriteDeadline(time.Now().Add(chatWriteTimeout))
+	deadline := time.Now().Add(chatWriteTimeout)
+	if deadline.After(c.until) {
+		deadline = c.until
+	}
+	_ = c.rc.SetWriteDeadline(deadline)
 }
 
 // heartbeat sends a comment while nothing else happens, clients skip those. returns how to stop it

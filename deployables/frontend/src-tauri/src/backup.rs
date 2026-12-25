@@ -57,6 +57,8 @@ pub struct ServerBackups {
     /// the number the next upload has to be encrypted for
     pub next_version: i64,
     pub storage_used_bytes: i64,
+    /// for all backups together, not there if the server has no limit
+    pub storage_limit_bytes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -150,6 +152,9 @@ pub struct BackupList {
     backups: Vec<Backup>,
     #[specta(type = Number)]
     storage_used_bytes: i64,
+    /// null if there is no limit
+    #[specta(type = Option<Number>)]
+    storage_limit_bytes: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -325,6 +330,23 @@ impl Backups {
         Ok(())
     }
 
+    /// The key and every copy, for somebody who leaves this computer. The mail in use stays.
+    pub fn remove_local(&self) -> Result<()> {
+        if matches!(
+            *self.activity.lock().unwrap(),
+            BackupActivity::Running { .. }
+        ) {
+            return Err(AimeError::BackupRunning);
+        }
+        // the copies first: if one cannot be deleted, the key stays and it shows as not done
+        for copy in files::copies(&self.dir)? {
+            files::delete_copy(&self.dir.join(copy.name))?;
+        }
+        // what a restore that was cut off has left, not encrypted either
+        WorkDir::new(&self.dir).map(drop)?;
+        self.forget_key()
+    }
+
     pub async fn list(&self) -> Result<BackupList> {
         let key = self.key()?;
         let list = self.server.list().await?;
@@ -343,6 +365,7 @@ impl Backups {
         Ok(BackupList {
             backups: backups.collect(),
             storage_used_bytes: list.storage_used_bytes,
+            storage_limit_bytes: list.storage_limit_bytes,
         })
     }
 
@@ -582,6 +605,13 @@ pub async fn backup_enter_key(words: String, backups: State<'_, Arc<Backups>>) -
 /// turns the backup off, without the words nobody can open the backups after that
 pub async fn backup_forget_key(backups: State<'_, Arc<Backups>>) -> Result<()> {
     backups.forget_key()
+}
+
+#[tauri::command]
+#[specta::specta]
+/// deletes the key and all copies on this device, the backups on the server stay
+pub async fn backup_remove_local(backups: State<'_, Arc<Backups>>) -> Result<()> {
+    backups.remove_local()
 }
 
 #[tauri::command]
