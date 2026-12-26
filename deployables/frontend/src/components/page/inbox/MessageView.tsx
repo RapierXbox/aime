@@ -10,9 +10,17 @@ import { DevOnly } from "@/components/dev/DevOnly";
 import { supportsDarkMode } from "@/lib/emailColorScheme";
 import {
   cleanSubject,
+  senderAddress,
   sentDate,
 } from "@/lib/mailFormat";
-import { Forward, Reply, ReplyAll, X } from "lucide-react";
+import { ChevronDown, Forward, Reply, ReplyAll, X } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useTrustedSenders } from "@/lib/trustedSenders";
 
 // email links must never navigate anywhere, so strip hrefs at sanitize time.
 // The target is kept in data-href, to show it and let the user copy it
@@ -111,7 +119,7 @@ const DEFAULT_BODY_STYLE =
 // fills the available space and scrolls internally, or with `fit` grows to its
 // content height so it scrolls with the surrounding page.
 // Callers key this per mail, so "Load images" does not carry over to the next one
-export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean }> = React.memo(({ html, fit }) => {
+export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean; from?: string | null }> = React.memo(({ html, fit, from }) => {
   // dark-safe mail follows the app theme on a transparent canvas; everything else
   // is pinned to light on white paper, since its colors assume a white background
   const scheme = supportsDarkMode(html) ? "light dark" : "light";
@@ -121,7 +129,11 @@ export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean }> = React.m
     () => DOMPurify.sanitize(html, { WHOLE_DOCUMENT: true }),
     [html],
   );
-  const [images, setImages] = useState(false);
+  const address = senderAddress(from ?? "");
+  const trusted = useTrustedSenders((s) => address !== null && s.entries.includes(address));
+  const trust = useTrustedSenders((s) => s.trust);
+  const [loaded, setImages] = useState(false);
+  const images = loaded || trusted;
   const [link, setLink] = useState<string | null>(null);
 
   // the frame runs no scripts, but the app can listen inside it
@@ -146,6 +158,20 @@ export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean }> = React.m
           <Button variant="outline" size="xs" className="ml-auto rounded-none" onClick={() => setImages(true)}>
             Load images
           </Button>
+          {address !== null && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="icon-xs" className="-ml-2 border-l-0 rounded-none" aria-label="Image options">
+                  <ChevronDown />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-auto rounded-none shadow-none">
+                <DropdownMenuItem className="rounded-none text-xs" onSelect={() => trust(address)}>
+                  Always load images from {address}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       )}
       {link !== null && <LinkBar url={link} onClose={() => setLink(null)} />}
@@ -237,7 +263,7 @@ export const MessageView: React.FC<{ accountId: string; message: Message }> =
                 : "This message has no text."}
             </p>
           ) : body.mime_type === "text/html" ? (
-            <EmailBodyFrame key={msgId} html={body.body} />
+            <EmailBodyFrame key={msgId} html={body.body} from={(q.data ?? message).from_addr} />
           ) : (
             <div className="text-sm whitespace-pre-wrap wrap-anywhere">{body.body}</div>
           )}

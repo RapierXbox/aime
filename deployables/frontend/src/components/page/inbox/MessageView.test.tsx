@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { EmailBodyFrame } from "./MessageView";
+import { useTrustedSenders } from "@/lib/trustedSenders";
 
 const srcdocOf = (html: string) =>
   render(<EmailBodyFrame html={html} />)
@@ -39,6 +40,22 @@ describe("EmailBodyFrame", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load images" }));
     expect(policy()).toMatch(/img-src data: https: http:$/);
     expect(screen.queryByRole("button", { name: "Load images" })).toBeNull();
+  });
+
+  it("loads images for a trusted address only, not for a lookalike name", () => {
+    const html = '<img src="https://tracker.example/pixel.gif">';
+    useTrustedSenders.getState().trust("noreply@pay.example");
+
+    render(<EmailBodyFrame html={html} from="Shop <NoReply@Pay.example>" />);
+    expect(screen.queryByRole("button", { name: "Load images" })).toBeNull();
+    cleanup();
+
+    render(<EmailBodyFrame html={html} from="other@pay.example" />);
+    expect(screen.getByRole("button", { name: "Load images" })).toBeDefined();
+    cleanup();
+
+    render(<EmailBodyFrame html={html} from='"noreply@pay.example" <a@evil.example>' />);
+    expect(screen.getByRole("button", { name: "Load images" })).toBeDefined();
   });
 
   it("offers no image button for mail without remote images", () => {

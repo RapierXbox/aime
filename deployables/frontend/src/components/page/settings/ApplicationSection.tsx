@@ -1,6 +1,7 @@
 import { Monitor, Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useThemeStore } from "@/lib/theme";
+import TrustedSenders from "./TrustedSenders";
 
 const THEMES = [
   { id: "system", name: "System", icon: Monitor },
@@ -32,6 +33,7 @@ const ApplicationSection: React.FC = () => {
       <p className="text-xs text-muted-foreground">
         System follows the setting of your computer.
       </p>
+      <TrustedSenders />
     </section>
   );
 };

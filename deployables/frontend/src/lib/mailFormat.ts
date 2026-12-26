@@ -31,3 +31,8 @@ export const displayName = (addr: string) => {
   if (!name?.includes("@")) return name || addr;
   return addr.match(/<([^<>]*)>\s*$/)?.[1] ?? addr;
 };
+
+// the address itself, never the display name in front of it
+export const senderAddress = (addr: string) =>
+  (addr.match(/<([^<>@\s]+@[^<>@\s]+)>\s*$/) ??
+    addr.match(/^([^<>@\s,]+@[^<>@\s,]+)$/))?.[1].toLowerCase() ?? null;
