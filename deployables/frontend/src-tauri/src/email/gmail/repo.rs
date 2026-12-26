@@ -12,7 +12,7 @@ use log::{error, info};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{Connection, Executor, QueryBuilder, Sqlite, Transaction};
-use tauri::{ipc::Channel, utils::mime_type::MimeType};
+use tauri::utils::mime_type::MimeType;
 
 use crate::{
     email::{
@@ -22,7 +22,7 @@ use crate::{
         },
         MailBox,
     },
-    AppError, DbPool, Progress,
+    AppError, DbPool,
 };
 
 /// A message stream together with the row count it was opened with.

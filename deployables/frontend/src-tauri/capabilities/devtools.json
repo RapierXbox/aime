@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "devtools",
-  "description": "for the dev window, which only exists with tauri.devtools.conf.json",
+  "description": "for the dev window, which only exists in dev",
   "windows": [
     "devtools"
   ],

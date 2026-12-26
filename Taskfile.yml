@@ -118,16 +118,16 @@ tasks:
     cmds: [go run ./cmd/server]
 
   dev:frontend:
-    desc: "run the tauri + vite desktop app"
+    desc: "run the tauri + vite desktop app; menu Dev > Dev Window shows its jobs"
     dir: deployables/frontend
     cmds: [pnpm tauri dev]
 
-  dev:devtools:
-    desc: "like dev:frontend, plus the dev window (jobs, Gmail mock); uses its own local database"
+  dev:mock:
+    desc: "like dev:frontend, but against the Gmail mock, with its controls in the dev window; uses its own local database"
     dir: deployables/frontend
-    cmds: [pnpm tauri dev --config src-tauri/tauri.devtools.conf.json]
+    cmds: [pnpm tauri dev --config src-tauri/tauri.mock.conf.json]
 
-  dev:enron:
+  dev:mock:download-mails:
     desc: "download the Enron mail set for the Gmail mock (423 MB, once)"
     vars:
       DIR: '{{.AIME_ENRON_DIR | default (printf "%s/.cache/aime-enron" .HOME)}}'

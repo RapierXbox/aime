@@ -1,4 +1,4 @@
-// Dev window next to the app: `task dev:devtools`. Not part of the production build.
+// Dev window next to the app: menu Dev > Dev Window, open from the start with `task dev:mock`. Not part of the production build.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

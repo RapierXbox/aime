@@ -9,7 +9,7 @@ use log::warn;
 use tokio::time::Instant;
 
 use super::GmailApiError;
-use crate::{jobs::UpdateChannel, ProgressReporter};
+use crate::jobs::UpdateChannel;
 
 /// Quota units of a request, by the method id the generated client passes to [`Delegate::begin`].
 /// The id doesn't tell the format, so every get is assumed to be `format=full`.
@@ -153,7 +153,7 @@ impl Delegate for Backoff<'_> {
         warn!("gmail connection error: {err:?}");
         let retry = self.next(Self::NETWORK_RETRIES);
         if let (Retry::After(_), Some(updates)) = (&retry, &self.updates) {
-            updates.report_message("Connection lost, retrying".into());
+            updates.report_message("Connection lost, retrying");
         }
         retry
     }
@@ -169,7 +169,7 @@ impl Delegate for Backoff<'_> {
         match error {
             GmailApiError::RateLimited => {
                 if let Some(updates) = &self.updates {
-                    updates.report_message("Gmail rate limit reached, slowing down".into());
+                    updates.report_message("Gmail rate limit reached, slowing down");
                 }
                 let retry = self.next(Self::SERVER_RETRIES);
                 // the quota is per account, so every other request has to wait too

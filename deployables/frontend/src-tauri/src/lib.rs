@@ -1,7 +1,6 @@
 #![allow(unused)]
 
 use crate::error::SqlxError;
-use ecow::EcoString;
 use email::gmail;
 use log::{debug, error, warn};
 use serde::Serialize;
@@ -11,7 +10,7 @@ use sqlx::{
     ConnectOptions,
 };
 use std::{fs, time::Duration};
-use tauri::{async_runtime, ipc::Channel, App, Manager};
+use tauri::{async_runtime, App, Manager};
 use tauri_specta::{collect_commands, collect_events, Builder};
 use thiserror::Error;
 
@@ -27,25 +26,6 @@ pub use error::AppError;
 
 /// The keyring service name used for storing Gmail refresh tokens.
 pub const KEYRING_SERVICE: &str = "aime";
-
-// TODO: maybe create a more sophisticated progress tracker
-// where you can create sections and Updates show inside those sections so progress doesnt jump around
-
-#[derive(specta::Type, Debug, Clone, Serialize)]
-pub enum Progress {
-    Update {
-        #[specta(type = specta_typescript::Number)]
-        completed: u64,
-        #[specta(type = specta_typescript::Number)]
-        out_of: Option<u64>,
-    },
-    Message(IpcEcoString),
-}
-
-pub trait ProgressReporter {
-    fn report(&self, update: Progress);
-    fn report_message(&self, message: EcoString);
-}
 
 /// Tells the frontend which cached queries are stale.
 /// Message-level events cover all messages of an account, not single messages.
@@ -73,7 +53,7 @@ fn command_builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             gmail::register_gmail_account,
             gmail::mock::dev_set_mailbox,
-            jobs::list_jobs,
+            jobs::subscribe_jobs,
             email::email_list_accounts,
             email::dev_email_full_sync,
             email::email_sync,
@@ -91,6 +71,7 @@ fn command_builder() -> Builder<tauri::Wry> {
             email::drafts::open_gmail
         ])
         .events(collect_events![InvalidateEvent, jobs::Job])
+        .constant("JOB_HISTORY", jobs::HISTORY)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -139,7 +120,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
 
-    jobs::init(app.handle());
+    app.manage(jobs::Jobs::new(app.handle().clone()));
+
+    #[cfg(desktop)]
+    if tauri::is_dev() {
+        add_dev_menu(app.handle())?;
+    }
 
     // --- db setup
     let sqlx_dir = app.path().app_data_dir()?.join("aime.sqlite");
@@ -181,29 +167,50 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-impl ProgressReporter for Channel<Progress> {
-    fn report(&self, update: Progress) {
-        self.send(update)
-            .inspect_err(|e| warn!("failed to report progress: {e:?}"))
-            .ok();
-    }
+/// Adds "Dev > Dev Window" to the app menu. The page is only served by the dev server.
+#[cfg(desktop)]
+fn add_dev_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, Submenu};
 
-    fn report_message(&self, message: EcoString) {
-        self.send(Progress::Message(IpcEcoString(message)))
-            .inspect_err(|e| warn!("failed to report message: {e:?}"))
-            .ok();
-    }
+    let item = MenuItem::with_id(
+        app,
+        "devtools",
+        "Dev Window",
+        true,
+        Some("CmdOrCtrl+Shift+D"),
+    )?;
+    let menu = Menu::default(app)?;
+    menu.append(&Submenu::with_items(app, "Dev", true, &[&item])?)?;
+    app.set_menu(menu)?;
+
+    app.on_menu_event(|app, event| {
+        if event.id() != "devtools" {
+            return;
+        }
+        // creating a window inside an event handler deadlocks on Windows
+        let app = app.clone();
+        async_runtime::spawn(async move {
+            if let Err(e) = open_dev_window(&app) {
+                error!("failed to open the dev window: {e:?}");
+            }
+        });
+    });
+    Ok(())
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(transparent)]
-pub struct IpcEcoString(pub EcoString);
-
-impl Type for IpcEcoString {
-    // just a string over the wire
-    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
-        String::definition(types)
+#[cfg(desktop)]
+fn open_dev_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("devtools") {
+        window.unminimize()?;
+        return window.set_focus();
     }
+    let url = tauri::WebviewUrl::App("devtools.html".into());
+    tauri::WebviewWindowBuilder::new(app, "devtools", url)
+        .title("aime devtools")
+        .inner_size(420.0, 880.0)
+        .min_inner_size(380.0, 0.0)
+        .build()?;
+    Ok(())
 }
 
 #[cfg(test)]

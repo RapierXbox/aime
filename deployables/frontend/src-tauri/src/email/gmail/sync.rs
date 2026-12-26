@@ -5,7 +5,10 @@ use crate::email::gmail::repo::MessageStream;
 use crate::email::repo::{
     AccountConfig, HistoryID, Label, MessageSkeleton, MissingField, NeedsCacheInvalidate,
 };
-use crate::{jobs::UpdateChannel, AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{
+    jobs::{JobKind, UpdateChannel},
+    AppError, InvalidateEvent,
+};
 
 use super::{GmailApiError, GmailClient, GmailError};
 
@@ -23,21 +26,15 @@ impl GmailClient {
         &self,
         update_channel: UpdateChannel,
     ) -> Result<Vec<InvalidateEvent>, AppError> {
-        update_channel.report(Progress::Update {
-            completed: 0,
-            out_of: Some(3),
-        });
+        update_channel.report(0, 3);
 
-        update_channel.report_message("Loading Labels".into());
+        update_channel.report_message("Loading Labels");
         let mut events = Vec::new();
         if let NeedsCacheInvalidate::Yes = self.sync_labels(Some(&update_channel)).await? {
             InvalidateEvent::Accounts.add_to(&mut events);
         }
 
-        update_channel.report(Progress::Update {
-            completed: 1,
-            out_of: Some(3),
-        });
+        update_channel.report(1, 3);
 
         info!("synced labels");
 
@@ -83,14 +80,11 @@ impl GmailClient {
             }
         };
 
-        update_channel.report_message(
-            if res.is_ok() {
-                "Finished Sync"
-            } else {
-                "Failed Sync"
-            }
-            .into(),
-        );
+        update_channel.report_message(if res.is_ok() {
+            "Finished Sync"
+        } else {
+            "Failed Sync"
+        });
 
         res.map(|sync_events| {
             for e in sync_events {
@@ -188,7 +182,7 @@ impl GmailClient {
         }
         let title = format!("Load emails ({})", msgs.total);
         updates
-            .run("backfill", title, |updates| {
+            .run(JobKind::Backfill, title, |updates| {
                 self.fetch_messages(msgs, updates)
             })
             .await
@@ -241,10 +235,7 @@ impl GmailClient {
             .try_for_each(|stored| {
                 any_stored |= stored;
                 let n = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                updates.report(Progress::Update {
-                    completed: n,
-                    out_of: Some(total.max(n)),
-                });
+                updates.report(n, total.max(n));
 
                 async move { Ok(()) }
             })

@@ -4,7 +4,7 @@ use google_gmail1::api::ListMessagesResponse;
 use log::{error, info, trace};
 
 use crate::email::repo::{AccountConfig, HistoryID, MessageSkeleton, NeedsCacheInvalidate};
-use crate::{jobs::UpdateChannel, AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError, InvalidateEvent};
 
 use super::{GmailApiError, GmailClient};
 
@@ -31,7 +31,7 @@ impl GmailClient {
             return Err(AppError::GmailResponseIncomplete);
         };
 
-        updates.report_message("Full Sync: Fetching Emails".into());
+        updates.report_message("Full Sync: Fetching Emails");
         let listed_ids = self
             .fetch_and_store_message_skeletons(updates.clone())
             .await?;
@@ -43,12 +43,12 @@ impl GmailClient {
 
         // Message bodies never change, only their labels do. Listing each label costs a few
         // requests, refetching every cached message would cost one request per message.
-        updates.report_message("Updating Labels".into());
+        updates.report_message("Updating Labels");
         let status = self.refresh_cached_labels(&updates).await?;
         self.add_message_events(status, &mut events);
 
         // only download messages we don't have yet
-        updates.report_message("Loading Emails".into());
+        updates.report_message("Loading Emails");
         let status = self
             .backfill_messages(self.repo.stream_message_skeletons().await?, updates.clone())
             .await?;
@@ -101,10 +101,7 @@ impl GmailClient {
         let mut id = 1;
         while let Some(token) = next_page_token {
             id += 1;
-            progress.report(Progress::Update {
-                completed: id,
-                out_of: Some(10.max(id + 2)),
-            });
+            progress.report(id, 10.max(id + 2));
 
             info!("fetching messages page token={token}");
 
@@ -199,10 +196,7 @@ impl GmailClient {
             if let NeedsCacheInvalidate::Yes = self.repo.set_label_members(label, &ids).await? {
                 changed = NeedsCacheInvalidate::Yes;
             }
-            updates.report(Progress::Update {
-                completed: i as u64 + 1,
-                out_of: Some(total),
-            });
+            updates.report(i as u64 + 1, total);
         }
 
         Ok(changed)

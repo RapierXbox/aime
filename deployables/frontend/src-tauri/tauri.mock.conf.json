@@ -1,6 +1,9 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "identifier": "com.aime-org.aime.devtools",
+  "build": {
+    "beforeDevCommand": "pnpm run dev --mode mock"
+  },
   "app": {
     "windows": [
       {

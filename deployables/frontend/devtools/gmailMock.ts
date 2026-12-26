@@ -462,15 +462,15 @@ export function createGmailMock(dir: string) {
   };
 }
 
-/** Where `task dev:enron` puts the mail set; shared by all worktrees. */
+/** Where `task dev:mock:download-mails` puts the mail set; shared by all worktrees. */
 const enronDir =
   process.env.AIME_ENRON_DIR ?? path.join(homedir(), ".cache", "aime-enron");
 
-/** Serves the mock from the dev server only. It is not part of any build. */
+/** Serves the mock with `task dev:mock` only. It is not part of any build. */
 export function gmailMock(): Plugin {
   return {
     name: "aime-gmail-mock",
-    apply: "serve",
+    apply: (_, { command, mode }) => command === "serve" && mode === "mock",
     configureServer(server) {
       const handle = createGmailMock(enronDir);
       server.middlewares.use("/__gmail", (req, res) => void handle(req, res));

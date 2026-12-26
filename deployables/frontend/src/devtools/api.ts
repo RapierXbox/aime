@@ -4,7 +4,7 @@
 export type Fault = "none" | "offline" | "rateLimit" | "serverError" | "auth";
 
 export type MockState = {
-  /** false until `task dev:enron` has downloaded the mail set */
+  /** false until `task dev:mock:download-mails` has downloaded the mail set */
   installed: boolean;
   /** folder name of the person whose mailbox is served, e.g. "allen-p" */
   person: string | null;

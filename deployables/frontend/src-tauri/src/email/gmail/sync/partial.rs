@@ -4,7 +4,7 @@ use log::{error, info, warn};
 
 use crate::email::repo::HistoryID;
 use crate::email::repo::NeedsCacheInvalidate;
-use crate::{jobs::UpdateChannel, AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError, InvalidateEvent};
 
 use super::GmailClient;
 
@@ -19,11 +19,8 @@ impl GmailClient {
             .set_account_config_sync_cursor(HistoryID::KnownStale)
             .await?;
 
-        updates.report_message("Applying History Changes".into());
-        updates.report(Progress::Update {
-            completed: 1,
-            out_of: Some(4),
-        });
+        updates.report_message("Applying History Changes");
+        updates.report(1, 4);
 
         let res = self
             .client
@@ -34,10 +31,7 @@ impl GmailClient {
             .doit()
             .await;
 
-        updates.report(Progress::Update {
-            completed: 2,
-            out_of: Some(4),
-        });
+        updates.report(2, 4);
 
         let (mut events, history_id_new) = match res {
             Err(e) => match e {
@@ -60,10 +54,7 @@ impl GmailClient {
                     ..
                 },
             )) => {
-                updates.report(Progress::Update {
-                    completed: 3,
-                    out_of: Some(3),
-                });
+                updates.report(3, 3);
 
                 info!("got empty history list, completing!");
                 (vec![], history_id_new)
@@ -99,7 +90,7 @@ impl GmailClient {
 
         // the added messages need to be loaded; also retries skeletons left over from earlier failures
         // ponytail: a permanently unparseable message retries on every sync; add a failure counter or backoff once that shows up in logs
-        updates.report_message("Loading Emails".into());
+        updates.report_message("Loading Emails");
         let status = self
             .backfill_messages(self.repo.stream_message_skeletons().await?, updates)
             .await?;

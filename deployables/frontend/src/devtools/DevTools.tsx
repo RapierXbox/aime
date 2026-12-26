@@ -1,6 +1,7 @@
+import { useEffect } from "react";
 import { RotateCcw } from "lucide-react";
 import { JobList } from "@/components/JobList";
-import { useJobs } from "@/lib/useJobs";
+import { subscribeJobs, useJobStore } from "@/lib/useJobs";
 import { cn } from "@/lib/utils";
 import type { Fault } from "./api";
 import { Button, SectionTitle, Select } from "./controls";
@@ -48,14 +49,13 @@ const displayName = (person: string) =>
     (_, dash: string, c: string) => (dash ? " " : "") + c.toUpperCase(),
   );
 
-export function DevTools() {
+/** Mailbox, timeline and network of the Gmail mock. */
+function MockControls() {
   const mock = useMock();
-  const jobs = useJobs();
   const { state } = mock;
-  const running = jobs.filter((job) => job.status === "Running").length;
 
   return (
-    <main className="flex h-full flex-col select-none">
+    <>
       {mock.error && (
         <p
           role="alert"
@@ -68,7 +68,9 @@ export function DevTools() {
       {state && !state.installed && (
         <div className="border-b border-border px-3 py-3 text-xs select-text">
           <p>The Enron mail set is missing. Download it once (423 MB):</p>
-          <code className="mt-2 block bg-muted px-2 py-1">task dev:enron</code>
+          <code className="mt-2 block bg-muted px-2 py-1">
+            task dev:mock:download-mails
+          </code>
           <Button className="mt-2 border" onClick={() => location.reload()}>
             Check again
           </Button>
@@ -181,6 +183,18 @@ export function DevTools() {
           </div>
         </>
       )}
+    </>
+  );
+}
+
+export function DevTools() {
+  const running = useJobStore((s) => s.running);
+  useEffect(subscribeJobs, []);
+
+  return (
+    <main className="flex h-full flex-col select-none">
+      {/* set by tauri.mock.conf.json */}
+      {import.meta.env.MODE === "mock" && <MockControls />}
 
       <SectionTitle>
         Jobs
@@ -190,9 +204,7 @@ export function DevTools() {
           </span>
         )}
       </SectionTitle>
-      <div className="min-h-0 flex-1 overflow-y-auto select-text">
-        <JobList jobs={jobs} />
-      </div>
+      <JobList />
     </main>
   );
 }

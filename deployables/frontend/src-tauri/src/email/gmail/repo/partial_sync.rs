@@ -7,7 +7,7 @@ use specta::Type;
 use sqlx::{Connection, Executor, Sqlite, Transaction};
 
 use crate::email::repo::NeedsCacheInvalidate;
-use crate::{jobs::UpdateChannel, AppError, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError};
 
 impl super::GmailRepo {
     pub async fn apply_history(
@@ -20,10 +20,7 @@ impl super::GmailRepo {
         let len = history.len() as u64;
 
         for (i, h) in history.into_iter().enumerate() {
-            updates.report(Progress::Update {
-                completed: i as u64 + 1,
-                out_of: Some(len),
-            });
+            updates.report(i as u64 + 1, len);
 
             if let History {
                 labels_added: Some(added),

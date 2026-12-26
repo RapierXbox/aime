@@ -18,9 +18,7 @@ use log::{error, info};
 use oauth2::reqwest;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{
-    async_runtime, ipc::Channel, window::ProgressBarState, App, AppHandle, Manager, State,
-};
+use tauri::{async_runtime, window::ProgressBarState, App, AppHandle, Manager, State};
 use tauri_specta::Event;
 use tokio::sync::Mutex;
 
@@ -30,8 +28,8 @@ use crate::{
         gmail::{auth::Auth, repo::ListMessages, GmailApiClient},
         repo::Message,
     },
-    jobs::UpdateChannel,
-    AppError, DbPool, InvalidateEvent, Progress,
+    jobs::{JobKind, Jobs},
+    AppError, DbPool, InvalidateEvent,
 };
 
 pub mod drafts;
@@ -188,8 +186,8 @@ pub async fn email_list_accounts(
 pub async fn dev_email_full_sync(
     account_id: String,
     email_mng: State<'_, EmailManager>,
-    update_channel: Channel<Progress>,
     db_pool: State<'_, DbPool>,
+    jobs: State<'_, Jobs>,
     app: AppHandle,
 ) -> Result<(), crate::AppError> {
     info!("do_onboard_sync for {account_id}");
@@ -205,8 +203,9 @@ pub async fn dev_email_full_sync(
         .ok_or(AppError::AccountNotFound)?;
 
     let title = format!("Full sync {}", client.email_addr());
-    let res = UpdateChannel::from(update_channel)
-        .run("sync", title, |updates| client.full_sync(updates))
+    let res = jobs
+        .for_account(account_id)
+        .run(JobKind::Sync, title, |updates| client.full_sync(updates))
         .await;
     match res {
         Ok(events) => emit_invalidations(&app, events),
@@ -228,8 +227,8 @@ pub async fn dev_email_full_sync(
 /// Invalidates Cached queries on changes
 pub async fn email_sync(
     account_id: String,
-    update_channel: Channel<Progress>,
     email_mng: State<'_, EmailManager>,
+    jobs: State<'_, Jobs>,
     app: AppHandle,
 ) -> Result<(), crate::AppError> {
     let account_id = account_id
@@ -243,8 +242,9 @@ pub async fn email_sync(
         .ok_or(AppError::AccountNotFound)?;
 
     let title = format!("Sync {}", client.email_addr());
-    let res = UpdateChannel::from(update_channel)
-        .run("sync", title, |updates| client.sync(updates))
+    let res = jobs
+        .for_account(account_id)
+        .run(JobKind::Sync, title, |updates| client.sync(updates))
         .await;
     info!("email_sync res = {res:?}");
 

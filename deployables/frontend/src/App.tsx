@@ -28,7 +28,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { RefreshCw } from "lucide-react";
 import { commands, events, type MailBox } from "@/bindings";
 import { qk } from "@/lib/queryKeys";
-import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
+import { accountSyncState, subscribeSyncJobs, useSyncStore } from "@/lib/SyncStore";
 import { cn } from "@/lib/utils";
 
 const DraftComposer = lazy(() => import("./components/page/drafts/DraftComposer"));
@@ -58,6 +58,11 @@ function App() {
       unlisten.then(f => f());
     };
   }, [queryClient]);
+
+  useEffect(() => {
+    const listening = subscribeSyncJobs();
+    return () => void listening.then((unlisten) => unlisten());
+  }, []);
 
   useEffect(() => {
     const appWindow = getCurrentWindow();
