@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq wireguard-tools
-          .github/scripts/wireguard-up.sh 172.16.67.3 9999
+          .github/scripts/wireguard-up.sh 172.16.67.3 22
 
       - name: Configure SSH
         env:
@@ -49,7 +49,7 @@ jobs:
           # HostKeyAlias: known_hosts is looked up by name, not by ip and port
           Host slowpi
             HostName 172.16.67.3
-            Port 9999
+            Port 22
             HostKeyAlias slowpi
 
           Host ben-server
