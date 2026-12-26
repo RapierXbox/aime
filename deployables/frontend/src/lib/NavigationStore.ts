@@ -11,12 +11,15 @@ type NavigationStoreState = {
   // ponytail: holds the Message itself, not persisted and not refreshed on invalidation.
   // switch to an id + get_message command once that exists
   rightPanel: { view: "email"; accountId: string; message: Message } | { view: "draft"; accountId: string; draftId: string } | null;
+  // what is searched for, empty before the first search, null while an inbox is shown
+  search: string | null;
   // open settings section, null when the settings dialog is closed
   settings: SettingsSection | null;
 };
 
 type NavigationStoreActions = {
   openInbox: (accountId: string, inboxId: MailBox) => void;
+  openSearch: (query: string) => void;
   selectEmail: (accountId: string, message: Message) => Promise<void>;
   selectDraft: (accountId: string, draftId: string) => Promise<void>;
   closePanel: () => Promise<void>;
@@ -33,10 +36,12 @@ export const useNavigationStore = create<NavigationStore>()(
     (set) => ({
       inbox: null,
       rightPanel: null,
+      search: null,
       settings: null,
 
       openInbox: (accountId, inboxId) =>
-        set({ inbox: { accountId, inboxId } }),
+        set({ inbox: { accountId, inboxId }, search: null }),
+      openSearch: (query) => set({ search: query }),
 
       selectEmail: async (accountId, message) => { await flushAllDrafts(); set({ rightPanel: { view: "email", accountId, message } }); },
       selectDraft: async (accountId, draftId) => { await flushAllDrafts(); set({ rightPanel: { view: "draft", accountId, draftId } }); },
@@ -53,7 +58,7 @@ export const useNavigationStore = create<NavigationStore>()(
     }),
     {
       name: "nav-storage",
-      // settings dialog should not reopen after a restart
+      // settings dialog and search should not reopen after a restart
       partialize: (state) => ({ inbox: state.inbox }),
     },
   ),

@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,10 +77,15 @@ func main() {
 	expect("POST", "/v1/embed", nil, obj{"texts": []string{}}, 400)
 	expect("POST", "/v1/embed", nil, obj{"texts": []string{"x"}, "extra": 1}, 400)
 
-	rr := decode(expect("POST", "/v1/rerank", nil, obj{"query": "invoice due", "docs": []string{"nice weather", "your invoice is due", "invoice"}, "top_k": 2}, 200))
-	results := rr["results"].([]any)
-	must(len(results) == 2, "rerank: top_k not applied")
-	must(int(results[0].(map[string]any)["index"].(float64)) == 1, "rerank: best doc should be index 1: %v", results)
+	// a server without a rerank model answers 501
+	calls := 1.0
+	ranked := expect("POST", "/v1/rerank", nil, obj{"query": "invoice due", "docs": []string{"nice weather", "your invoice is due", "invoice"}, "top_k": 2}, 200, 501)
+	if rr := decode(ranked); ranked.StatusCode == 200 {
+		calls++
+		results := rr["results"].([]any)
+		must(len(results) == 2, "rerank: top_k not applied")
+		must(int(results[0].(map[string]any)["index"].(float64)) == 1, "rerank: best doc should be index 1: %v", results)
+	}
 
 	// --- backups: full, delta, list, download, in-use, prune, delete ---
 	blob1 := randBytes(1 << 20)
@@ -122,13 +128,17 @@ func main() {
 	must(len(list["backups"].([]any)) == 0, "list after delete: %v", list)
 
 	// version numbers keep climbing after deletes
-	b4 := decode(expectRaw("POST", "/v1/backups", nil, randBytes(10), 201))
+	must(list["next_version"].(float64) == 4, "next_version must count deleted ones: %v", list)
+	expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "3"}, randBytes(10), 409) // taken
+	expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "5"}, randBytes(10), 409) // not yet
+	expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "x"}, randBytes(10), 400)
+	b4 := decode(expectRaw("POST", "/v1/backups", map[string]string{"X-Backup-Version": "4"}, randBytes(10), 201))
 	must(b4["version"].(float64) == 4, "version must not be reused: %v", b4)
 	expect("DELETE", fmt.Sprintf("/v1/backups/%d", int64(b4["id"].(float64))), nil, nil, 204)
 
 	// --- usage, devices, enrollment, password ---
 	us := decode(expect("GET", "/v1/account/usage?days=7", nil, nil, 200))
-	must(us["total"].(map[string]any)["calls"].(float64) >= 2, "usage: %v", us)
+	must(us["total"].(map[string]any)["calls"].(float64) >= calls, "usage: %v", us)
 	expect("GET", "/v1/account/usage?days=0", nil, nil, 400)
 
 	devs := decode(expect("GET", "/v1/devices", nil, nil, 200))
@@ -186,7 +196,7 @@ func login(deviceID int64, sk *mldsa65.PrivateKey) string {
 
 type obj map[string]any
 
-func expect(method, path string, headers map[string]string, jsonBody any, want int) *http.Response {
+func expect(method, path string, headers map[string]string, jsonBody any, want ...int) *http.Response {
 	var payload []byte
 	if jsonBody != nil {
 		payload, _ = json.Marshal(jsonBody)
@@ -195,10 +205,11 @@ func expect(method, path string, headers map[string]string, jsonBody any, want i
 		}
 		headers["Content-Type"] = "application/json"
 	}
-	return expectRaw(method, path, headers, payload, want)
+	return expectRaw(method, path, headers, payload, want...)
 }
 
-func expectRaw(method, path string, headers map[string]string, payload []byte, want int) *http.Response {
+// expectRaw takes any of the statuses in want
+func expectRaw(method, path string, headers map[string]string, payload []byte, want ...int) *http.Response {
 	step++
 	req, err := http.NewRequest(method, *baseURL+path, bytes.NewReader(payload))
 	must(err == nil, "request: %v", err)
@@ -212,24 +223,24 @@ func expectRaw(method, path string, headers map[string]string, payload []byte, w
 	res, err := client.Do(req)
 	must(err == nil, "%s %s: %v", method, path, err)
 	// the strict limiter allows 10 argon2 calls per burst from one ip; a real client waits too
-	for attempt := 0; res.StatusCode == 429 && want != 429 && attempt < 5; attempt++ {
-		res.Body.Close()
+	for attempt := 0; res.StatusCode == 429 && !slices.Contains(want, 429) && attempt < 5; attempt++ {
+		_ = res.Body.Close()
 		log.Printf("    %-6s %-40s 429, waiting for the rate limiter", method, path)
 		time.Sleep(3500 * time.Millisecond)
 		req.Body = io.NopCloser(bytes.NewReader(payload))
 		res, err = client.Do(req)
 		must(err == nil, "%s %s: %v", method, path, err)
 	}
-	if res.StatusCode != want {
+	if !slices.Contains(want, res.StatusCode) {
 		b, _ := io.ReadAll(res.Body)
-		log.Fatalf("step %d: %s %s: got %d want %d: %s", step, method, path, res.StatusCode, want, strings.TrimSpace(string(b)))
+		log.Fatalf("step %d: %s %s: got %d want %v: %s", step, method, path, res.StatusCode, want, strings.TrimSpace(string(b)))
 	}
 	log.Printf("ok  %-6s %-40s %d", method, path, res.StatusCode)
 	return res
 }
 
 func body(res *http.Response) []byte {
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(res.Body)
 	must(err == nil, "read body: %v", err)
 	return b

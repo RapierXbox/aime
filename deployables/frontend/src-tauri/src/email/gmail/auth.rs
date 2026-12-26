@@ -1,18 +1,13 @@
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, LazyLock, OnceLock},
     time::{Duration, SystemTime, SystemTimeError},
 };
 
-use ::tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
-    sync::Mutex,
-};
+use ::tokio::sync::Mutex;
 use google_gmail1::{api::Profile, yup_oauth2::access_token};
 use log::{error, info};
 use oauth2::{basic::BasicClient, EndpointSet, RefreshToken};
@@ -22,7 +17,7 @@ use oauth2::{
     TokenResponse, TokenUrl,
 };
 use serde::Deserialize;
-use tauri::{window::ProgressBarStatus::Error, AppHandle, Url};
+use tauri::{window::ProgressBarStatus::Error, AppHandle};
 use tauri_plugin_keyring::KeyringExt;
 
 use crate::{
@@ -30,6 +25,7 @@ use crate::{
         gmail,
         repo::{AccountConfig, EmailAccount, HistoryID},
     },
+    loopback::Loopback,
     secret_store,
 };
 
@@ -311,18 +307,12 @@ type OAuthClient = BasicClient<
 /// - implement Dpop [https://developers.google.com/identity/protocols/oauth2/native-app#constructing-dpop-proof]
 async fn oauth2_flow(http_client: reqwest::Client) -> Result<TempAuth, crate::AppError> {
     // listen for the local redirect on an ephemeral port
-
-    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
+    let loopback = Loopback::bind().await.map_err(|e| {
         error!("while binding tcp listener: {e:#?}");
         gmail::GmailError::OauthTcpListen
     })?;
 
-    let local_addr = tcp_listener.local_addr().map_err(|e| {
-        error!("while getting local addr: {e:#?}");
-        gmail::GmailError::OauthTcpListen
-    })?;
-
-    let client = create_oauth2_client(Some(local_addr))?;
+    let client = create_oauth2_client(Some(loopback.addr()))?;
 
     // generate a PKCE Code challenge
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
@@ -344,53 +334,15 @@ async fn oauth2_flow(http_client: reqwest::Client) -> Result<TempAuth, crate::Ap
     })?;
 
     // Wait for the user to complete the authorization process.
-    let (stream, _) = tcp_listener.accept().await.map_err(|e| {
-        error!("while waiting for oauth2 redirect stream connection: {e:#?}");
+    let mut answer = loopback.answer(&csrf_token).await.ok_or_else(|| {
+        error!("the browser did not come back from the oauth2 login");
         gmail::GmailError::OauthRedirect
     })?;
-
-    let mut reader = BufReader::new(stream);
-    let mut buf = String::new();
-    // Read the first line of the response
-    reader.read_line(&mut buf).await.map_err(|e| {
-        error!("while reading oauth2 redirect: {e:#?}");
-        gmail::GmailError::OauthRedirect
-    })?;
-
-    info!("first line oauth2 redirect response got={}", buf);
-    // respond with a 200 OK
-    reader
-        .into_inner() // respond with a small html page
-        .write_all(b"HTTP/1.1 200 OK\nContent-Type: text/html\nContent-Length: 57\n\n<html><body><h1>You may return to aime</h1></body></html>")
-        .await
-        .map_err(|e| {
-            error!("io error while responding to oauth2 redirect: {e:#?}");
-            gmail::GmailError::OauthHttpResp
-        })?;
-
-    // now in buf: "GET /?state=...&iss=...&code=...&scope=... HTTP/1.1"
-    let endpoint = buf
-        .split_whitespace()
-        .nth(1)
-        .expect("TODO http redirect wrong form");
-
-    let url_str = format!("http://localhost{endpoint}");
-    let url = Url::parse(&url_str).expect("TODO redirect URL wrong form, parse error");
-    let query_params = url.query_pairs().collect::<HashMap<_, _>>();
-    let state = query_params
-        .get("state")
-        .map(|s| CsrfToken::new(s.to_string()))
-        .expect("TODO Redirect URL missing state param");
-
-    let code = query_params
-        .get("code")
-        .map(|c| AuthorizationCode::new(c.to_string()))
-        .expect("TODO Redirect URL missing code param");
-
-    // this uses feature `timing-resistant-secret-traits` to compare `state` with `csrf_token` in a timing-resistant way
-    if state != csrf_token {
-        return Err(crate::AppError::OAuth);
-    }
+    let code = answer
+        .remove("code")
+        .map(AuthorizationCode::new)
+        // there is none if the user cancelled on the google page
+        .ok_or(crate::AppError::EmailAuthorizationRequired)?;
 
     let c = client
         .exchange_code(code)

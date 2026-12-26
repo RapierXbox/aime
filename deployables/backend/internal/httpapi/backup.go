@@ -2,14 +2,17 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rapierxbox/aime/backend/internal/billing"
@@ -21,7 +24,10 @@ const (
 	backupChecksumHeader = "X-Backup-Checksum" // hex sha256 of the body, optional; upload fails if it does not match
 	backupMetaHeader     = "X-Backup-Meta"     // json the client needs to decrypt (kdf params, nonce ...), opaque to us
 	backupParentHeader   = "X-Backup-Parent"   // id of the backup this one is a delta of, optional
+	backupVersionHeader  = "X-Backup-Version"  // version the blob is encrypted for, optional; upload fails if it is not the next one
 	maxBackupMeta        = 4 << 10
+
+	backupCommitTimeout = 30 * time.Second
 )
 
 type backupRes struct {
@@ -40,8 +46,10 @@ func toBackupRes(b store.Backup) backupRes {
 }
 
 type backupListRes struct {
-	Backups          []backupRes `json:"backups"` // newest first
-	StorageUsedBytes int64       `json:"storage_used_bytes"`
+	Backups           []backupRes `json:"backups"`      // newest first
+	NextVersion       int         `json:"next_version"` // for X-Backup-Version
+	StorageUsedBytes  int64       `json:"storage_used_bytes"`
+	StorageLimitBytes int64       `json:"storage_limit_bytes,omitempty"` // not there = no limit
 }
 
 // GET /v1/backups
@@ -57,7 +65,13 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	res := backupListRes{Backups: make([]backupRes, 0, len(list))}
+	next, err := s.Store.NextBackupVersion(r.Context(), accountID)
+	if err != nil {
+		s.Log.Error("failed to read the next backup version", "error", err)
+		s.writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	res := backupListRes{Backups: make([]backupRes, 0, len(list)), NextVersion: next, StorageLimitBytes: s.backupQuota().AccountCapBytes}
 	for _, b := range list {
 		res.Backups = append(res.Backups, toBackupRes(b))
 		res.StorageUsedBytes += b.SizeBytes
@@ -82,7 +96,11 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w)
 		return
 	}
+	quota := s.backupQuota()
 	maxBytes := s.Cfg.MaxBackupMB << 20
+	if quota.AccountCapBytes > 0 {
+		maxBytes = min(maxBytes, quota.AccountCapBytes)
+	}
 
 	// a declared length is the only thing that lets us refuse before the bytes flow;
 	// go caps the body reader at Content-Length, so a client cannot exceed what it declared
@@ -93,7 +111,7 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.ContentLength > maxBytes {
 		result = "rejected"
-		s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("backup too large, max %d MB", s.Cfg.MaxBackupMB))
+		s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("backup too large, max %d MB", maxBytes>>20))
 		return
 	}
 	if r.ContentLength == 0 {
@@ -119,12 +137,22 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	version, err := parseBackupVersion(r.Header.Get(backupVersionHeader))
+	if err != nil {
+		result = "rejected"
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// cheap early rejections; CreateBackup repeats them under the account lock
 	used, err := s.Store.StorageUsed(r.Context(), accountID)
 	if err != nil {
 		s.Log.Error("failed to read storage usage", "error", err)
 		s.writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	if quota.AccountCapBytes > 0 && used+r.ContentLength > quota.AccountCapBytes {
+		result = s.rejectAccountFull(w)
 		return
 	}
 	if s.Billing.StorageBillable(used + r.ContentLength) {
@@ -144,9 +172,20 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, "backup limit reached, delete one first")
 		return
 	}
+	next, err := s.Store.NextBackupVersion(r.Context(), accountID)
+	if err != nil {
+		s.Log.Error("failed to read the next backup version", "error", err)
+		s.writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	if version != 0 && version != next {
+		result = "rejected"
+		s.writeError(w, http.StatusConflict, "version is not the next one, list again")
+		return
+	}
 
 	// one upload per account, a few server wide: bounds .part files on disk
-	release, ok := s.acquireUpload(accountID)
+	release, uploading, ok := s.acquireUpload(accountID, r.ContentLength)
 	if !ok {
 		result = "rejected"
 		w.Header().Set("Retry-After", "30")
@@ -155,24 +194,48 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
+	// with what is still on its way: it is on the disk already, next to the database
+	if quota.TotalCapBytes > 0 {
+		total, err := s.Store.TotalStored(r.Context())
+		if err != nil {
+			s.Log.Error("failed to read total storage", "error", err)
+			s.writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		if total+uploading > quota.TotalCapBytes {
+			result = "rejected"
+			s.writeError(w, http.StatusInsufficientStorage, "server storage is full")
+			return
+		}
+	}
+
 	// the server wide 60s read/write timeouts are far too short for a multi GB body
 	rc := http.NewResponseController(w)
-	if err := rc.SetReadDeadline(time.Now().Add(s.Cfg.BackupTimeout)); err != nil {
-		s.Log.Warn("cannot extend read deadline", "error", err)
-	}
 	if err := rc.SetWriteDeadline(time.Now().Add(s.Cfg.BackupTimeout)); err != nil {
 		s.Log.Warn("cannot extend write deadline", "error", err)
 	}
 
-	rel, size, sum, err := s.Blobs.Write(accountID, http.MaxBytesReader(w, r.Body, maxBytes))
+	// everything above was checked for the declared length, so not a byte more than that
+	body := newUploadBody(http.MaxBytesReader(w, r.Body, r.ContentLength), rc, s.Cfg.BackupTimeout)
+	rel, size, sum, err := s.Blobs.Write(accountID, body)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			result = "rejected"
-			s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("backup too large, max %d MB", s.Cfg.MaxBackupMB))
+			s.writeError(w, http.StatusBadRequest, "body is longer than its Content-Length")
+			return
+		}
+		if body.err != nil {
+			result = "rejected"
+			s.Log.Warn("backup upload broke off", "error", body.err)
+			s.writeError(w, http.StatusBadRequest, "upload incomplete")
 			return
 		}
 		s.Log.Error("failed to store backup", "error", err)
+		if errors.Is(err, syscall.ENOSPC) {
+			s.writeError(w, http.StatusInsufficientStorage, "server storage is full")
+			return
+		}
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
@@ -196,7 +259,11 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b, err := s.Store.CreateBackup(r.Context(), accountID, s.backupQuota(), s.Billing, store.NewBackup{
+	// all bytes are here, a client that hangs up now must not cancel the commit halfway
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), backupCommitTimeout)
+	defer cancel()
+	b, err := s.Store.CreateBackup(commitCtx, accountID, quota, s.Billing, store.NewBackup{
+		Version:     version,
 		ParentID:    parentID,
 		StoragePath: rel,
 		SizeBytes:   size,
@@ -208,6 +275,15 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		discard()
 		result = "rejected"
 		s.writeError(w, http.StatusConflict, "backup limit reached, delete one first")
+		return
+	case errors.Is(err, store.ErrBackupVersion):
+		discard()
+		result = "rejected"
+		s.writeError(w, http.StatusConflict, "version is not the next one, list again")
+		return
+	case errors.Is(err, store.ErrAccountFull):
+		discard()
+		result = s.rejectAccountFull(w)
 		return
 	case errors.Is(err, store.ErrStorageQuota):
 		discard()
@@ -233,8 +309,9 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w)
 		return
 	case err != nil:
-		discard()
-		s.Log.Error("failed to record backup", "error", err)
+		// no discard: if only the answer to the commit got lost there is a row, and a row without its
+		// file is a dead backup. without a row the sweep removes the file
+		s.Log.Error("failed to record backup", "error", err, "path", rel)
 		s.writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
@@ -243,36 +320,88 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusCreated, backupUploadRes{backupRes: toBackupRes(b), StorageUsedBytes: used + size})
 }
 
+// an upload has to keep moving: a client that vanished, or one that drips single bytes, would otherwise
+// hold one of the few upload slots and lock its own account until BACKUP_TIMEOUT
+var (
+	uploadIdle    = 60 * time.Second // longest pause, also the head start for the rate below
+	uploadMinRate = 16 << 10         // bytes per second on average
+)
+
+type uploadBody struct {
+	r     io.Reader
+	rc    *http.ResponseController
+	start time.Time
+	end   time.Time // BACKUP_TIMEOUT
+	n     int64
+	err   error // why reading from the client failed, stays nil when the disk is the problem
+}
+
+func newUploadBody(r io.Reader, rc *http.ResponseController, timeout time.Duration) *uploadBody {
+	now := time.Now()
+	return &uploadBody{r: r, rc: rc, start: now, end: now.Add(timeout)}
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	deadline := time.Now().Add(uploadIdle)
+	if t := b.start.Add(uploadIdle + time.Duration(b.n/int64(uploadMinRate))*time.Second); t.Before(deadline) {
+		deadline = t
+	}
+	if b.end.Before(deadline) {
+		deadline = b.end
+	}
+	_ = b.rc.SetReadDeadline(deadline)
+
+	n, err := b.r.Read(p)
+	b.n += int64(n)
+	if err == io.EOF {
+		_ = b.rc.SetReadDeadline(b.end) // syncing a big file takes a while, and a passed deadline cancels the request
+	} else if err != nil {
+		b.err = err
+	}
+	return n, err
+}
+
 func (s *Server) backupQuota() store.Quota {
 	return store.Quota{
-		MaxVersions:   s.Cfg.BackupMaxVersions,
-		FreeBytes:     s.Billing.FreeStorageBytes(),
-		Enforce:       s.Cfg.BillingEnforce,
-		TotalCapBytes: s.Cfg.BackupTotalCapGB << 30,
+		MaxVersions:     s.Cfg.BackupMaxVersions,
+		FreeBytes:       s.Billing.FreeStorageBytes(),
+		Enforce:         s.Cfg.BillingEnforce,
+		AccountCapBytes: s.Cfg.BackupAccountGB << 30,
+		TotalCapBytes:   s.Cfg.BackupTotalCapGB << 30,
 	}
 }
 
-// acquireUpload: one in flight per account, BACKUP_CONCURRENCY server wide
-func (s *Server) acquireUpload(accountID int64) (release func(), ok bool) {
+// acquireUpload: one in flight per account, BACKUP_CONCURRENCY server wide. uploading is the size of all of
+// them together, this one included
+func (s *Server) acquireUpload(accountID, size int64) (release func(), uploading int64, ok bool) {
 	select {
 	case s.uploadSem <- struct{}{}:
 	default:
-		return nil, false
+		return nil, 0, false
 	}
 	s.uploadMu.Lock()
 	if _, busy := s.uploading[accountID]; busy {
 		s.uploadMu.Unlock()
 		<-s.uploadSem
-		return nil, false
+		return nil, 0, false
 	}
-	s.uploading[accountID] = struct{}{}
+	s.uploading[accountID] = size
+	for _, n := range s.uploading {
+		uploading += n
+	}
 	s.uploadMu.Unlock()
 	return func() {
 		s.uploadMu.Lock()
 		delete(s.uploading, accountID)
 		s.uploadMu.Unlock()
 		<-s.uploadSem
-	}, true
+	}, uploading, true
+}
+
+// rejectAccountFull returns the metric result label. the app tells it from the limit of versions by "limit of"
+func (s *Server) rejectAccountFull(w http.ResponseWriter) string {
+	s.writeError(w, http.StatusConflict, fmt.Sprintf("backup limit of %d GB per account reached, delete one first", s.Cfg.BackupAccountGB))
+	return "rejected"
 }
 
 // rejectStorage writes the precheck failure and returns the metric result label
@@ -315,6 +444,18 @@ func parseBackupParent(raw string) (*int64, error) {
 		return nil, fmt.Errorf("%s must be a backup id", backupParentHeader)
 	}
 	return &id, nil
+}
+
+// parseBackupVersion: 0 means the client does not care
+func parseBackupVersion(raw string) (int, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("%s must be a version number", backupVersionHeader)
+	}
+	return v, nil
 }
 
 func isHexSHA256(s string) bool {
@@ -370,7 +511,7 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "backup unavailable")
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read only, nothing to lose
 
 	rc := http.NewResponseController(w)
 	if err := rc.SetWriteDeadline(time.Now().Add(s.Cfg.BackupTimeout)); err != nil {
@@ -441,14 +582,14 @@ func (s *Server) handlePruneBackups(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w)
 		return
 	}
-	before, err := strconv.Atoi(r.URL.Query().Get("before_version"))
+	before, err := strconv.ParseInt(r.URL.Query().Get("before_version"), 10, 32) // versions are int4
 	if err != nil || before <= 0 {
 		result = "rejected"
 		s.writeError(w, http.StatusBadRequest, "before_version must be a version number")
 		return
 	}
 
-	pruned, err := s.Store.PruneBackups(r.Context(), accountID, before, s.Billing)
+	pruned, err := s.Store.PruneBackups(r.Context(), accountID, int(before), s.Billing)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		result = "rejected"

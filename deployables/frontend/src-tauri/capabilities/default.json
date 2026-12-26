@@ -7,7 +7,7 @@
   ],
   "permissions": [
     "core:default",
-    "keyring:default",
-    "core:window:allow-close"
+    "core:window:allow-close",
+    "core:window:allow-set-theme"
   ]
 }

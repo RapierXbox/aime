@@ -62,6 +62,11 @@ impl Quota {
         }
     }
 
+    /// True while everything spent is paid off, so background work takes nothing from anybody
+    pub fn idle(&self) -> bool {
+        *self.paid_off.lock().unwrap() <= Instant::now()
+    }
+
     /// Waits until an idempotent request may start. Pass the result to `.delegate(&mut ..)`.
     /// `updates` tells the user when Gmail throttles us or the connection drops.
     pub async fn retrying(&self, updates: Option<&UpdateChannel>) -> Backoff<'_> {

@@ -55,23 +55,196 @@ export const commands = {
 	sendDraft: (draftId: string, expectedRevision: number) => typedError<Draft, AppError>(__TAURI_INVOKE("send_draft", { draftId, expectedRevision })),
 	resolveSendAttempt: (attemptId: string, resolution: SendResolution) => typedError<Draft, AppError>(__TAURI_INVOKE("resolve_send_attempt", { attemptId, resolution })),
 	openGmail: (accountId: string, sent: boolean) => typedError<null, AppError>(__TAURI_INVOKE("open_gmail", { accountId, sent })),
+	/**  login state as stored on this device, does not need the server */
+	aimeAuth: () => typedError<AimeAuth, AimeError>(__TAURI_INVOKE("aime_auth")),
+	/**  creates an account without logging in to it */
+	aimeSignUp: (email: string, password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_sign_up", { email, password })),
+	/**  enrolls this device on the account */
+	aimeLogIn: (method: LoginMethod) => typedError<AimeAuth, AimeError>(__TAURI_INVOKE("aime_log_in", { method })),
+	/**  removes this device from the account */
+	aimeLogOut: () => typedError<LogOutResult, AimeError>(__TAURI_INVOKE("aime_log_out")),
+	/**  removes every device from the account */
+	aimeLogOutEverywhere: () => typedError<LogOutResult, AimeError>(__TAURI_INVOKE("aime_log_out_everywhere")),
+	aimeAccount: () => typedError<AimeAccount, AimeError>(__TAURI_INVOKE("aime_account")),
+	/**  what was used in the last `days` (1 to 365) */
+	aimeUsage: (days: number) => typedError<AimeUsage, AimeError>(__TAURI_INVOKE("aime_usage", { days })),
+	/**  false if the server has passkeys turned off */
+	aimePasskeysOffered: () => typedError<boolean, AimeError>(__TAURI_INVOKE("aime_passkeys_offered")),
+	aimeListPasskeys: () => typedError<AimePasskey[], AimeError>(__TAURI_INVOKE("aime_list_passkeys")),
+	/**  opens the browser and returns once the passkey is on the account */
+	aimeAddPasskey: (name: string, password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_add_passkey", { name, password })),
+	/**  ends a login with a passkey or a new passkey that waits for the browser */
+	aimeCancelPasskey: () => __TAURI_INVOKE<void>("aime_cancel_passkey"),
+	aimeRenamePasskey: (passkeyId: PasskeyId, name: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_rename_passkey", { passkeyId, name })),
+	/**  devices that logged in with it stay logged in */
+	aimeDeletePasskey: (passkeyId: PasskeyId, password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_delete_passkey", { passkeyId, password })),
+	aimeListDevices: () => typedError<AimeDevice[], AimeError>(__TAURI_INVOKE("aime_list_devices")),
+	aimeRenameDevice: (deviceId: DeviceId, name: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_rename_device", { deviceId, name })),
+	/**  the device loses access at once, removing this device is the same as logging out */
+	aimeRemoveDevice: (deviceId: DeviceId) => typedError<null, AimeError>(__TAURI_INVOKE("aime_remove_device", { deviceId })),
+	/**  a token to log in another device with, valid once and for a few minutes */
+	aimeCreateEnrollmentToken: (password: string) => typedError<EnrollmentToken, AimeError>(__TAURI_INVOKE("aime_create_enrollment_token", { password })),
+	aimeChangePassword: (currentPassword: string, newPassword: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_change_password", { currentPassword, newPassword })),
+	/**  deletes the account with everything the server has of it, local mail stays */
+	aimeDeleteAccount: (password: string) => typedError<null, AimeError>(__TAURI_INVOKE("aime_delete_account", { password })),
+	searchIndex: () => typedError<SearchIndex, AimeError>(__TAURI_INVOKE("search_index")),
+	/**  While on, the text of all mail is sent to the aime server. Nothing is sent before it was turned on. */
+	searchSetEnabled: (enabled: boolean) => typedError<null, AimeError>(__TAURI_INVOKE("search_set_enabled", { enabled })),
+	/**  continues with the index after it stopped */
+	searchResume: () => typedError<null, AimeError>(__TAURI_INVOKE("search_resume")),
+	/**  the mails of all accounts that fit best, best first */
+	searchMail: (query: string) => typedError<SearchHit[], AimeError>(__TAURI_INVOKE("search_mail", { query })),
+	/**  what is known on this device, does not need the server */
+	backupStatus: () => typedError<BackupStatus, AimeError>(__TAURI_INVOKE("backup_status")),
+	/**  a new key to write down, it is not used before `backup_keep_new_key` */
+	backupNewKey: () => typedError<NewBackupKey, AimeError>(__TAURI_INVOKE("backup_new_key")),
+	/**  turns the backup on with the key that was shown last */
+	backupKeepNewKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_keep_new_key")),
+	/**  turns the backup on with the words of a key from another device */
+	backupEnterKey: (words: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_enter_key", { words })),
+	/**  turns the backup off, without the words nobody can open the backups after that */
+	backupForgetKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_key")),
+	/**  uses the key of an older version of the app for this account */
+	backupClaimKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_claim_key")),
+	/**  deletes the key of an older version of the app */
+	backupForgetOldKey: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_forget_old_key")),
+	/**  deletes the key and all copies on this device, the backups on the server stay */
+	backupRemoveLocal: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_remove_local")),
+	backupList: () => typedError<BackupList, AimeError>(__TAURI_INVOKE("backup_list")),
+	/**  returns when it is uploaded, see `BackupActivity` for the progress */
+	backupCreate: () => typedError<null, AimeError>(__TAURI_INVOKE("backup_create")),
+	/**  downloads and checks a backup, the mail on this device is not touched */
+	backupRestore: (id: BackupId) => typedError<null, AimeError>(__TAURI_INVOKE("backup_restore", { id })),
+	backupDelete: (id: BackupId) => typedError<null, AimeError>(__TAURI_INVOKE("backup_delete", { id })),
+	/**  Restarts the app with this copy of the database. The current one becomes a copy too. */
+	backupUseCopy: (name: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_use_copy", { name })),
+	backupDeleteCopy: (name: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_delete_copy", { name })),
 };
 
 /** Events */
 export const events = {
+	aimeAuth: makeEvent<AimeAuth>("aime-auth"),
+	backupActivity: makeEvent<BackupActivity>("backup-activity"),
 	invalidateEvent: makeEvent<InvalidateEvent>("invalidate-event"),
 	job: makeEvent<Job>("job"),
+	searchIndex: makeEvent<SearchIndex>("search-index"),
 };
 
 /* Constants */
 export const JOB_HISTORY = 65536 as const;
 
 /* Types */
+export type AimeAccount = {
+	account_id: number,
+	email: string,
+	balance_microcredits: number,
+	created_at: string,
+};
+
+/**  Login state of this device, also sent as an event whenever it changes */
+export type AimeAuth = { status: "LoggedOut"; 
+/**  the login ended because the server does not know this device anymore */
+device_removed: boolean } | { status: "LoggedIn"; 
+/**  not known yet if the server was never reached after a login with an enrollment token */
+email: string | null };
+
+export type AimeDevice = {
+	id: number,
+	name: string,
+	created_at: string,
+	/**  last time the device opened a session */
+	last_seen: string | null,
+	/**  this device */
+	current: boolean,
+};
+
+export type AimeError = { kind: "LoggedOut" } | { kind: "AlreadyLoggedIn" } | { kind: "Unreachable" } | { kind: "WrongPassword" } | { kind: "InvalidEnrollmentToken" } | { kind: "PasskeyRefused" } | { kind: "Browser" } | { kind: "BrowserTimeout" } | { kind: "Cancelled" } | { kind: "EmailTaken" } | { kind: "UnknownDevice" } | { kind: "RateLimited"; retry_after_secs: number } | { kind: "Busy"; retry_after_secs: number } | 
+/**  the server found the input invalid and says why */
+{ kind: "Rejected"; message: string } | { kind: "Server"; status: number } | { kind: "BadResponse" } | { kind: "Keyring" } | { kind: "OutOfCredits" } | { kind: "SearchOff" } | { kind: "IndexRebuilding" } | { kind: "Database" } | { kind: "Disk" } | { kind: "BackupKeyMissing" } | { kind: "BackupKeyExists" } | { kind: "InvalidBackupKey" } | { kind: "WrongBackupKey" } | { kind: "BackupRunning" } | { kind: "BackupLimit" } | { kind: "AccountFull" } | { kind: "BackupConflict" } | { kind: "BackupGone" } | { kind: "BackupTooBig" } | { kind: "ServerFull" } | { kind: "BackupDamaged" } | { kind: "BackupTooNew" };
+
+export type AimePasskey = {
+	id: number,
+	name: string,
+	created_at: string,
+	/**  last login with it */
+	last_used: string | null,
+};
+
+export type AimeUsage = {
+	since: string,
+	rows: AimeUsageRow[],
+	total: AimeUsageTotal,
+};
+
+export type AimeUsageRow = {
+	/**  embed, rerank or storage */
+	kind: string,
+	model: string,
+	unit: string,
+	calls: number,
+	quantity: number,
+	cost_microcredits: number,
+};
+
+export type AimeUsageTotal = {
+	calls: number,
+	cost_microcredits: number,
+};
+
 export type AppError = "DraftNotFound" | "DraftRevisionConflict" | "DraftLocked" | "InvalidRecipients" | "InvalidReplyHeaders" | "EmailAuthorizationRequired" | "EmailProviderRejected" | "EmailNetworkError" | "EmailOutcomeUnknown" | "MissingDbPath" | "GmailResponseIncomplete" | "OAuth" | ({ HttpErr: number }) & { GmailApiErr?: never; GmailErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | ({ Sqlx: SqlxError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Tauri?: never } | ({ Io: IoError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Serde?: never; Sqlx?: never; Tauri?: never } | "UrlParseError" | "KeyringSaveError" | "KeyringLoadError" | "AccountTypeMismatch" | "GmailMissingLabels" | ({ Serde: SerdeError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Sqlx?: never; Tauri?: never } | ({ Tauri: TauriError }) & { GmailApiErr?: never; GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never } | "AccountNotFound" | ({ GmailErr: GmailError }) & { GmailApiErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | ({ GmailApiErr: GmailApiError }) & { GmailErr?: never; HttpErr?: never; Io?: never; Serde?: never; Sqlx?: never; Tauri?: never } | "ParseAccountID" | "ParseSyncCursor" | "InvalidEmailBody";
+
+export type Backup = {
+	id: number,
+	/**  unix seconds */
+	created_at: number,
+	size_bytes: number,
+	/**  null if it can be restored on this device */
+	problem: BackupProblem | null,
+};
+
+/**  What runs right now, also sent as an event whenever it changes */
+export type BackupActivity = { kind: "Idle" } | { kind: "Running"; step: BackupStep; percent: number } | 
+/**  the last backup or restore did not work, everything is as it was before */
+{ kind: "Failed"; error: AimeError };
+
+/**  Newtype because specta only exports an i64 when told how */
+export type BackupId = number;
+
+export type BackupList = {
+	/**  newest first */
+	backups: Backup[],
+	storage_used_bytes: number,
+	/**  null if there is no limit */
+	storage_limit_bytes: number | null,
+};
+
+export type BackupProblem = "NoKey" | "OtherKey" | 
+/**  made by a newer version of the app */
+"TooNew";
+
+export type BackupStatus = {
+	/**  this device has a key for the account */
+	enabled: boolean,
+	/**  a key of an older version of the app is here, not tied to an account yet */
+	unclaimed: boolean,
+	activity: BackupActivity,
+	copies: LocalCopy[],
+};
+
+export type BackupStep = "Copying" | "Encrypting" | "Uploading" | "Downloading" | "Decrypting" | "Checking";
 
 export type ComposeMode = "New" | "Reply" | "ReplyAll" | "Forward";
 
 export type ConflictChoice = "UseGmail" | "KeepLocalAsCopy";
+
+export type CopyKind = 
+/**  a backup from the server, downloaded and checked */
+"Downloaded" | 
+/**  was in use on this device until another one took its place */
+"Replaced";
+
+/**  Newtype because specta only exports an i64 when told how */
+export type DeviceId = number;
 
 export type Draft = {
 	id: string,
@@ -104,6 +277,11 @@ export type DraftFields = {
 };
 
 export type DraftStatus = "Local" | "Synced" | "Conflict" | "Missing" | "Unsupported" | "Sending" | "Unknown" | "Sent" | "Deleted";
+
+export type EnrollmentToken = {
+	enrollment_token: string,
+	expires_at: string,
+};
 
 export type Fraction = {
 	completed: number,
@@ -155,12 +333,34 @@ step: string | null; progress: Fraction | null } | { type: "Done"; duration_ms: 
 export type ListEmailEntry = {
 	id: string,
 	name: string,
+	/**  the stored login could not be read at the start, only what is stored here can be shown */
+	signed_out: boolean,
 };
 
 export type ListMessages = {
 	messages: Message[],
 	next_page_param: number | null,
 };
+
+export type LocalCopy = {
+	name: string,
+	kind: CopyKind,
+	/**  unix seconds, the mail is as old as this */
+	created_at: number,
+	size_bytes: number,
+};
+
+export type LogOutResult = {
+	/**  false if the server could not be reached, the device is then still listed on the account */
+	device_removed: boolean,
+};
+
+/**  The ways to prove who you are. Each one is traded for an enrollment token. */
+export type LoginMethod = { kind: "Password"; email: string; password: string } | 
+/**  created on a device that is already logged in */
+{ kind: "EnrollmentToken"; token: string } | 
+/**  asked for in the browser, see client/passkey.rs */
+{ kind: "Passkey" };
 
 export type MailBox = "INBOX" | "SENT" | "DRAFT" | "STARRED" | "TRASH" | "SPAM";
 
@@ -195,6 +395,14 @@ export type MessageContents = {
 
 export type MissingField = "ThreadId" | "SyncCursor" | "LabelIds" | "InternalDate" | "SizeEstimate" | "DateHeader" | "FromAddr" | "ToAddrs" | "CcAddrs" | "InReplyTo" | "MsgReferences" | "Subject" | "Snippet" | "MsgId" | "Payload" | "Headers" | "InLabel";
 
+export type NewBackupKey = {
+	words: string[],
+	/**  the words as a qr code, an svg image */
+	qr_code: string,
+};
+
+export type PasskeyId = number;
+
 export type RemoteDraft = {
 	id: string,
 	message_id: string,
@@ -206,6 +414,28 @@ export type RemoteDraft = {
 	operation_id: string | null,
 	from: string,
 };
+
+export type SearchHit = {
+	account_id: string,
+	/**  without contents */
+	message: Message,
+};
+
+/**  How far the index is, also sent as an event whenever it changes */
+export type SearchIndex = {
+	enabled: boolean,
+	/**  mails that can be found */
+	indexed: number,
+	/**  all mails, except spam, trash and drafts */
+	total: number,
+	state: SearchIndexState,
+};
+
+export type SearchIndexState = 
+/**  nothing to do, or turned off */
+{ kind: "Idle" } | { kind: "Running" } | { kind: "Stopped"; error: AimeError; 
+/**  null if it waits for the user */
+retry_in_secs: number | null };
 
 export type SendResolution = "ConfirmSent" | "AllowManualRetry";
 

@@ -18,17 +18,6 @@ type Device struct {
 	LastSeen  *time.Time
 }
 
-func (s *Store) CreateDevice(ctx context.Context, accountID int64, name, pqAlg string, publicKey []byte) (int64, error) {
-	var id int64
-	err := s.pool.QueryRow(ctx,
-		`INSERT INTO devices (account_id, name, pq_alg, public_key)
-		 VALUES ($1, $2, $3, $4)
-		 RETURNING id`,
-		accountID, name, pqAlg, publicKey,
-	).Scan(&id)
-	return id, err
-}
-
 func (s *Store) GetDevice(ctx context.Context, id int64) (Device, error) {
 	var d Device
 	err := s.pool.QueryRow(ctx,

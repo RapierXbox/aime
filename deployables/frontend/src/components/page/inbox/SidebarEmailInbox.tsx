@@ -27,7 +27,9 @@ const SidebarEmailInbox: React.FC<{
 }> = ({ acc }) => {
   const openInbox = useNavigationStore((state) => state.openInbox);
   const active = useNavigationStore((state) =>
-    state.inbox?.accountId === acc.id ? state.inbox.inboxId : null,
+    state.search === null && state.inbox?.accountId === acc.id
+      ? state.inbox.inboxId
+      : null,
   );
 
   const [composeError, setComposeError] = useState<string | null>(null);
@@ -65,6 +67,15 @@ const SidebarEmailInbox: React.FC<{
           {composeError}
         </p>
       )}
+      {acc.signed_out && (
+        <button
+          type="button"
+          className="px-2 text-left text-xs text-destructive cursor-pointer underline"
+          onClick={() => useNavigationStore.getState().openSettings("account")}
+        >
+          Signed out, sign in again
+        </button>
+      )}
       <CollapsibleContent>
         <SidebarMenuSub>
           {EMAIL_INBOXES.map((it) => (
@@ -72,6 +83,7 @@ const SidebarEmailInbox: React.FC<{
               <SidebarMenuSubButton asChild>
                 <button
                   type="button"
+                  aria-current={active === it.id ? "page" : undefined}
                   className={cn("w-full cursor-pointer", {
                     "bg-sidebar-accent": active === it.id,
                   })}

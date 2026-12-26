@@ -18,11 +18,15 @@ import {
 } from "./components/ui/dialog";
 import DraftsPage from "./components/page/drafts/DraftsPage";
 import DraftSync from "./components/page/drafts/DraftSync";
+import AimeSession from "./components/AimeSession";
 import { invalidationKeys } from "./lib/invalidation";
 import { flushAllDrafts } from "./lib/DraftStore";
 import InboxPage from "./components/page/InboxPage";
+import SearchPage from "./components/page/SearchPage";
 import { Separator } from "./components/ui/separator";
 import { MessageView } from "./components/page/inbox/MessageView";
+import EmptyPanel from "./components/EmptyPanel";
+import { followTheme } from "./lib/theme";
 
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
@@ -76,24 +80,11 @@ function App() {
     return () => { void listener.then((unlisten) => unlisten()); };
   }, []);
 
-  // für automatischen dark/light mode
-  // TODO: change in settings
-  useEffect(() => {
-    const appWindow = getCurrentWindow();
+  useEffect(() => followTheme(), []);
 
-    const applyTheme = (theme: string | null) => {
-      const isDark =
-        theme === "dark" ||
-        (theme == null &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.classList.toggle("dark", isDark);
-    };
-
-    appWindow.theme().then(applyTheme);
-    appWindow.onThemeChanged(({ payload }) => applyTheme(payload));
-  }, []);
-
-  const inbox = useNavigationStore((it) => it.inbox);
+  const search = useNavigationStore((it) => it.search);
+  // the inbox stays selected during a search, but is not shown
+  const inbox = useNavigationStore((it) => it.search === null ? it.inbox : null);
   const settings = useNavigationStore((it) => it.settings);
   const closeSettings = useNavigationStore((it) => it.closeSettings);
   const rightPanel = useNavigationStore((it) => it.rightPanel);
@@ -101,6 +92,7 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <DraftSync />
+      <AimeSession />
       <SidebarProvider className="h-svh">
         <AppSidebar side="left" className="" />
         <SidebarInset className="min-h-0 overflow-hidden">
@@ -124,6 +116,7 @@ function App() {
           <div className="flex flex-1 min-h-0">
             {/* persists component state while improving performance, hides the component while settings are open */}
             <Activity mode={settings ? "hidden" : "visible"}>
+              {search !== null && <SearchPage query={search} />}
               {inbox && (
                 // key forces a remount when switching inbox, so no state leaks across them
                 inbox.inboxId === "DRAFT" ? <DraftsPage key={inbox.accountId} accountId={inbox.accountId} /> : <InboxPage
@@ -140,9 +133,7 @@ function App() {
                     message={rightPanel.message}
                   />
                 ) : (
-                  <div className="p-4 text-sm text-muted-foreground">
-                    Select an email to view it
-                  </div>
+                  <EmptyPanel />
                 )}
               </div>
             </Activity>
@@ -150,7 +141,7 @@ function App() {
         </SidebarInset>
       </SidebarProvider>
       <Dialog open={!!settings} onOpenChange={(open) => !open && closeSettings()}>
-        <DialogContent className="flex h-[80vh] p-0 gap-0 rounded-none sm:max-w-3xl">
+        <DialogContent aria-describedby={undefined} className="flex h-[80vh] p-0 gap-0 rounded-none sm:max-w-3xl">
           <DialogTitle className="sr-only">Settings</DialogTitle>
           {/* Settings throws without a section; content stays mounted during the close animation */}
           {settings && <Settings />}
@@ -177,7 +168,8 @@ function InboxHeaderTools({
         return it.data;
       }),
   });
-  const accountName = accounts.data?.find((it) => it.id === accountId)?.name;
+  const account = accounts.data?.find((it) => it.id === accountId);
+  const accountName = account?.name;
 
   const { status } = useSyncStore((s) => accountSyncState(s, accountId));
   const sync = useSyncStore((s) => s.sync);
@@ -190,7 +182,7 @@ function InboxHeaderTools({
       <button
         type="button"
         title={`Sync ${accountName ?? ""}`}
-        disabled={status === "syncing"}
+        disabled={status === "syncing" || account?.signed_out}
         onClick={() => sync(accountId)}
         className="hover:bg-border p-1 cursor-pointer disabled:cursor-default"
       >

@@ -7,6 +7,8 @@ deployables/frontend/.env
 models/
 # local backup blobs
 backups/
+# database dumps of a local run with the edge profile
+db-dumps/
 
 # for now :)
 docs/
@@ -26,7 +28,15 @@ google_client_secret.json
 CLAUDE.md
 frontend/src-tauri/google_client_secret.json
 deployables/frontend/src-tauri/google_client_secret.json
+# the fake one for tests and ci
+!deployables/frontend/src-tauri/fixtures/google_client_secret.json
 
 id_ed25519
 
 .vscode/
+
+# fhe server stays local
+deployables/fhe/
+deployables/backend/internal/fhe/
+deployables/backend/**/*_fhe.go
+deploy/compose/docker-compose.fhe.yml

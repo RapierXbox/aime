@@ -13,8 +13,10 @@ var (
 	ErrBackupLimit    = errors.New("backup limit reached")
 	ErrBackupInUse    = errors.New("backup is the parent of a delta")
 	ErrBackupStale    = errors.New("parent is not the latest backup")
+	ErrBackupVersion  = errors.New("version is not the next one")
 	ErrBackupBoundary = errors.New("prune boundary must be a full backup")
 	ErrStorageQuota   = errors.New("free storage exceeded on empty balance")
+	ErrAccountFull    = errors.New("account storage cap reached")
 	ErrStorageFull    = errors.New("server storage cap reached")
 )
 
@@ -77,6 +79,18 @@ func (s *Store) CountBackups(ctx context.Context, accountID int64) (int, error) 
 	return n, err
 }
 
+const (
+	totalStoredQuery = `SELECT coalesce(sum(size_bytes), 0) FROM backups`
+	totalCapLock     = 7_201 // advisory lock key, any constant only we use
+)
+
+// totalStored is the byte count of all accounts together
+func (s *Store) TotalStored(ctx context.Context) (int64, error) {
+	var total int64
+	err := s.pool.QueryRow(ctx, totalStoredQuery).Scan(&total)
+	return total, err
+}
+
 // every query is scoped by account, so one account can never see another ones rows
 func (s *Store) GetBackup(ctx context.Context, accountID, id int64) (Backup, error) {
 	return scanBackup(s.pool.QueryRow(ctx,
@@ -85,7 +99,18 @@ func (s *Store) GetBackup(ctx context.Context, accountID, id int64) (Backup, err
 	))
 }
 
+// NextBackupVersion is the number the next upload gets, unless another one is faster
+func (s *Store) NextBackupVersion(ctx context.Context, accountID int64) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT backup_version_seq + 1 FROM accounts WHERE id = $1`, accountID).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return n, err
+}
+
 type NewBackup struct {
+	Version     int    // the version the client encrypted the blob for, 0 = any
 	ParentID    *int64 // set for a delta; must be the accounts current head
 	StoragePath string
 	SizeBytes   int64
@@ -95,10 +120,11 @@ type NewBackup struct {
 
 // Quota is what CreateBackup enforces under the account lock, where it cannot be raced
 type Quota struct {
-	MaxVersions   int
-	FreeBytes     int64 // per account before a positive balance is required
-	Enforce       bool  // BILLING_ENFORCE
-	TotalCapBytes int64 // whole server, 0 = unlimited
+	MaxVersions     int
+	FreeBytes       int64 // per account before a positive balance is required
+	Enforce         bool  // BILLING_ENFORCE
+	AccountCapBytes int64 // per account, whatever the balance is, 0 = unlimited
+	TotalCapBytes   int64 // whole server, 0 = unlimited
 }
 
 // createBackup does everything that must be atomic per account: bill the old byte
@@ -111,7 +137,15 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
-	// the update takes the row lock and hands out the version in one step
+	if err := lockAccount(ctx, tx, accountID); err != nil {
+		return Backup{}, err
+	}
+	used, _, err := settleStorageTx(ctx, tx, accountID, pricer, time.Now())
+	if err != nil {
+		return Backup{}, err
+	}
+
+	// after the settlement, the quota check below needs the balance that is really left
 	var version int
 	var balance int64
 	err = tx.QueryRow(ctx,
@@ -120,16 +154,11 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 		 RETURNING backup_version_seq, balance_microcredits`,
 		accountID,
 	).Scan(&version, &balance)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Backup{}, ErrNotFound
-	}
 	if err != nil {
 		return Backup{}, err
 	}
-
-	used, _, err := settleStorageTx(ctx, tx, accountID, pricer, time.Now())
-	if err != nil {
-		return Backup{}, err
+	if nb.Version != 0 && nb.Version != version {
+		return Backup{}, ErrBackupVersion // the rollback gives the number back
 	}
 
 	var count, headVersion int
@@ -143,12 +172,19 @@ func (s *Store) CreateBackup(ctx context.Context, accountID int64, q Quota, pric
 	if count >= q.MaxVersions {
 		return Backup{}, ErrBackupLimit
 	}
+	if q.AccountCapBytes > 0 && used+nb.SizeBytes > q.AccountCapBytes {
+		return Backup{}, ErrAccountFull
+	}
 	if q.Enforce && balance <= 0 && used+nb.SizeBytes > q.FreeBytes {
 		return Backup{}, ErrStorageQuota
 	}
 	if q.TotalCapBytes > 0 {
+		// the cap spans accounts, their row locks do not keep two of them from filling it together
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, totalCapLock); err != nil {
+			return Backup{}, err
+		}
 		var total int64
-		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(size_bytes), 0) FROM backups`).Scan(&total); err != nil {
+		if err := tx.QueryRow(ctx, totalStoredQuery).Scan(&total); err != nil {
 			return Backup{}, err
 		}
 		if total+nb.SizeBytes > q.TotalCapBytes {

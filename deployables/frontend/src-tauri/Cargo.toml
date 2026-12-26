@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.6.2", features = [] }
+dotenvy = "0.15.7"
 
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "link-arg=-fuse-ld=lld"]
@@ -27,6 +28,8 @@ log = "0.4"
 tauri = { version = "2.11.2", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-keyring = "0.1.0"
+# the one the plugin uses, to tell a missing entry from a keyring that does not work
+keyring = "3.6"
 google-gmail1 = "7.0.0"
 open = "5.3.5"
 rust-argon2 = "3.0.0"
@@ -36,18 +39,35 @@ sqlx = { version = "0.8.6", features = ["runtime-tokio", "sqlite"] }
 thiserror = "2.0.18"
 zeroize = "1.8.2"
 oauth2 = {version= "5.0.0", features = ["timing-resistant-secret-traits"] }
-tokio = { version = "1.52.3", features = ["net"] }
+tokio = { version = "1.52.3", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = { version = "0.7.18", features = ["io"] }
 tauri-specta = {version= "2.0.0-rc.25", features = ["derive", "typescript"] }
 specta = {version="2.0.0-rc.25" }
 specta-typescript = { version = "0.0.12", features = ["serde"] }
 tokio-stream = "0.1.18"
 futures = "0.3.32"
 base64 = "0.22.1"
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 mail-builder = "1.0.0"
 mailparse = "0.18.0"
+charset = "0.1.5"
 email_address = "0.2.9"
+gethostname = "1.1.0"
+ml-dsa = { version = "0.1.3", features = ["zeroize"] }
+dom_query = { version = "0.27", default-features = false }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "stream"] }
+aead-stream = { version = "0.6.0", features = ["alloc"] }
+bip39 = { version = "3.0.0", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+hkdf = "0.12.4"
+sha2 = "0.10.9"
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
 
 [dev-dependencies]
 # for #[tokio::test] on the async repo queries
-tokio = { version = "1.52.3", features = ["macros", "rt"] }
+tokio = { version = "1.52.3", features = ["macros", "rt", "test-util"] }
+# fake aime server
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }

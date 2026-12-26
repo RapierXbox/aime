@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/rapierxbox/aime/backend/internal/store"
@@ -69,12 +68,13 @@ func (s *Server) handleRenameDevice(w http.ResponseWriter, r *http.Request) {
 	if err := s.decodeJSON(w, r, &req); err != nil {
 		return
 	}
-	if !validDeviceName(req.Name) {
+	name, ok := cleanDeviceName(req.Name)
+	if !ok {
 		s.writeError(w, http.StatusBadRequest, "name must be 2..64 characters")
 		return
 	}
 
-	err := s.Store.RenameDevice(r.Context(), accountID, id, strings.TrimSpace(req.Name))
+	err := s.Store.RenameDevice(r.Context(), accountID, id, name)
 	if errors.Is(err, store.ErrNotFound) {
 		s.writeError(w, http.StatusNotFound, "unknown device")
 		return
@@ -114,7 +114,7 @@ func (s *Server) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
 		s.writeUnauthorized(w)
 		return
 	}
-	n, err := s.Store.DeleteSessions(r.Context(), accountID, nil)
+	n, err := s.Store.DeleteSessions(r.Context(), accountID)
 	if err != nil {
 		s.Log.Error("failed to revoke sessions", "error", err)
 		s.writeError(w, http.StatusInternalServerError, "internal")
