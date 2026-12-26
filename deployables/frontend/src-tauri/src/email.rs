@@ -18,19 +18,22 @@ use log::{error, info};
 use oauth2::reqwest;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{
-    async_runtime, ipc::Channel, window::ProgressBarState, App, AppHandle, Manager, State,
-};
+use tauri::{async_runtime, window::ProgressBarState, App, AppHandle, Manager, State};
 use tauri_specta::Event;
 use tokio::sync::Mutex;
 
 use crate::{
     email::{
         self,
-        gmail::{auth::Auth, repo::ListMessages, GmailApiClient},
+        gmail::{
+            auth::Auth,
+            repo::{GmailRepo, ListMessages},
+            GmailApiClient,
+        },
         repo::Message,
     },
-    AppError, DbPool, InvalidateEvent, Progress,
+    jobs::{JobKind, Jobs},
+    AppError, DbPool, InvalidateEvent,
 };
 
 pub mod drafts;
@@ -93,7 +96,6 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
                     .wrap_connector(http_connector),
             );
 
-
     // while oauth2 uses a reqwest client,
     // so we need to deal with 2 clients right now.
     // TODO: check if you can use hyper for both
@@ -107,6 +109,7 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
 
     let app_handle = app.handle();
     let accs = async_runtime::block_on(repo::get_accounts(&db))?;
+    let (mocked, accs): (Vec<_>, Vec<_>) = accs.into_iter().partition(gmail::mock::is_mock);
 
     // populate the email account map from the db
     let auth_clients = {
@@ -137,8 +140,15 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
     };
 
     let mut email_account_map = HashMap::from_iter(auth_clients);
+    for acc in mocked {
+        let client = gmail::mock::client(app_handle, db, gmail_http_client.clone(), &acc);
+        email_account_map.insert(acc.id, Arc::new(client));
+    }
 
     info!("{email_account_map:?}");
+    for client in email_account_map.values() {
+        gmail::refetch::spawn(client.clone(), app_handle.clone());
+    }
 
     app.manage(EmailManager {
         account_map: Arc::new(Mutex::new(email_account_map)),
@@ -154,6 +164,24 @@ pub fn setup(app: &mut App, db: &DbPool) -> Result<(), Box<dyn std::error::Error
 pub struct ListEmailEntry {
     id: String,
     name: String,
+    /// the stored login could not be read at the start, only what is stored here can be shown
+    signed_out: bool,
+}
+
+/// Every account of the database. One whose login cannot be read must not just disappear
+async fn list_entries(
+    db: &DbPool,
+    signed_in: impl Fn(i64) -> bool,
+) -> Result<Vec<ListEmailEntry>, AppError> {
+    Ok(repo::get_accounts(db)
+        .await?
+        .into_iter()
+        .map(|it| ListEmailEntry {
+            id: it.id.to_string(),
+            name: it.email,
+            signed_out: !signed_in(it.id),
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -161,15 +189,10 @@ pub struct ListEmailEntry {
 /// list all email accounts registered with the application
 pub async fn email_list_accounts(
     email: State<'_, EmailManager>,
+    db_pool: State<'_, DbPool>,
 ) -> Result<Vec<ListEmailEntry>, crate::AppError> {
     let lock = email.account_map.lock().await;
-    Ok(lock
-        .iter()
-        .map(|(&id, it)| ListEmailEntry {
-            id: id.to_string(),
-            name: it.email_addr().to_owned(),
-        })
-        .collect())
+    list_entries(&db_pool, |id| lock.contains_key(&id)).await
 }
 
 #[tauri::command]
@@ -182,8 +205,8 @@ pub async fn email_list_accounts(
 pub async fn dev_email_full_sync(
     account_id: String,
     email_mng: State<'_, EmailManager>,
-    update_channel: Channel<Progress>,
     db_pool: State<'_, DbPool>,
+    jobs: State<'_, Jobs>,
     app: AppHandle,
 ) -> Result<(), crate::AppError> {
     info!("do_onboard_sync for {account_id}");
@@ -198,7 +221,12 @@ pub async fn dev_email_full_sync(
         .await
         .ok_or(AppError::AccountNotFound)?;
 
-    match client.full_sync(update_channel).await {
+    let title = format!("Full sync {}", client.email_addr());
+    let res = jobs
+        .for_account(account_id)
+        .run(JobKind::Sync, title, |updates| client.full_sync(updates))
+        .await;
+    match res {
         Ok(events) => emit_invalidations(&app, events),
         Err(e) => {
             emit_invalidations(&app, account_invalidations(account_id));
@@ -218,8 +246,8 @@ pub async fn dev_email_full_sync(
 /// Invalidates Cached queries on changes
 pub async fn email_sync(
     account_id: String,
-    update_channel: Channel<Progress>,
     email_mng: State<'_, EmailManager>,
+    jobs: State<'_, Jobs>,
     app: AppHandle,
 ) -> Result<(), crate::AppError> {
     let account_id = account_id
@@ -232,7 +260,11 @@ pub async fn email_sync(
         .await
         .ok_or(AppError::AccountNotFound)?;
 
-    let res = client.sync(update_channel).await;
+    let title = format!("Sync {}", client.email_addr());
+    let res = jobs
+        .for_account(account_id)
+        .run(JobKind::Sync, title, |updates| client.sync(updates))
+        .await;
     info!("email_sync res = {res:?}");
 
     match res {
@@ -275,18 +307,21 @@ pub async fn list_messages(
     mailbox: MailBox,
     page_index: u32,
     email_mng: State<'_, EmailManager>,
+    db_pool: State<'_, DbPool>,
 ) -> Result<ListMessages, AppError> {
     let account_id = account_id
         .parse::<i64>()
         .map_err(|_| crate::AppError::ParseAccountID)?;
 
-    let client: Arc<gmail::GmailClient> = email_mng
-        .inner()
-        .get_client(account_id)
-        .await
-        .ok_or(AppError::AccountNotFound)?;
-
-    client.list_messages(mailbox, page_index).await
+    match email_mng.inner().get_client(account_id).await {
+        Some(client) => client.list_messages(mailbox, page_index).await,
+        // without a login the stored mail is still there to read
+        None => {
+            GmailRepo::new(db_pool.inner().clone(), account_id)
+                .list_messages(mailbox, page_index)
+                .await
+        }
+    }
 }
 
 #[tauri::command]
@@ -295,16 +330,52 @@ pub async fn get_message(
     account_id: String,
     provider_msg_id: String,
     email_mng: State<'_, EmailManager>,
+    db_pool: State<'_, DbPool>,
 ) -> Result<Message, AppError> {
     let account_id = account_id
         .parse::<i64>()
         .map_err(|_| crate::AppError::ParseAccountID)?;
 
-    let client: Arc<gmail::GmailClient> = email_mng
-        .inner()
-        .get_client(account_id)
-        .await
-        .ok_or(AppError::AccountNotFound)?;
+    match email_mng.inner().get_client(account_id).await {
+        Some(client) => client.get_message(&provider_msg_id).await,
+        None => {
+            GmailRepo::new(db_pool.inner().clone(), account_id)
+                .get_message(&provider_msg_id)
+                .await
+        }
+    }
+}
 
-    client.get_message(&provider_msg_id).await
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_account_without_a_login_stays_in_the_list_with_its_mail() {
+        // one connection, since every connection to sqlite::memory: is its own database
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        let config = r#"{"Gmail":{"history_id":"KnownStale","scopes":[]}}"#;
+        for (id, email) in [(1, "a@x.de"), (2, "b@x.de")] {
+            sqlx::query("INSERT INTO email_accounts (id, email, account_name, account_config) VALUES (?, ?, 'n', ?)")
+                .bind(id)
+                .bind(email)
+                .bind(config)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        let mut entries = list_entries(&db, |id| id == 1).await.unwrap();
+        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        let shown: Vec<_> = entries
+            .iter()
+            .map(|it| (it.name.as_str(), it.signed_out))
+            .collect();
+        assert_eq!(shown, [("a@x.de", false), ("b@x.de", true)]);
+    }
 }

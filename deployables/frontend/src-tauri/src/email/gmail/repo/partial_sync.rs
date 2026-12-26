@@ -5,26 +5,22 @@ use log::{error, info};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{Connection, Executor, Sqlite, Transaction};
-use tauri::ipc::Channel;
 
 use crate::email::repo::NeedsCacheInvalidate;
-use crate::{AppError, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError};
 
 impl super::GmailRepo {
     pub async fn apply_history(
         &self,
         history: Vec<History>,
-        updates: Channel<Progress>,
+        updates: UpdateChannel,
     ) -> Result<NeedsCacheInvalidate, AppError> {
         // TODO: error handling: this probably shouldnt propagate errors
         let mut tx = self.db_pool.begin().await?;
         let len = history.len() as u64;
 
         for (i, h) in history.into_iter().enumerate() {
-            updates.report(Progress::Update {
-                completed: i as u64 + 1,
-                out_of: Some(len),
-            });
+            updates.report(i as u64 + 1, len);
 
             if let History {
                 labels_added: Some(added),
@@ -244,7 +240,7 @@ mod tests {
                 }]),
                 ..Default::default()
             }],
-            Channel::new(|_| Ok(())),
+            UpdateChannel::default(),
         )
         .await
         .unwrap();

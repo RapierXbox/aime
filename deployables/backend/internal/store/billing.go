@@ -8,12 +8,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// credits an account got: at the start, or from the operator by hand (see the readme). these events are not
+// a usage: their cost is negative, so that the balance of an account is always its events added up, minus what
+// is on hold (see llm.go). UsageSummary leaves them out
+const (
+	kindStartCredits = "start_credits"
+	kindCredits      = "credits"
+)
+
 type UsageEvent struct {
-	Kind             string // embed | rerank | storage
+	Kind             string // embed | rerank | storage | llm | start_credits | credits
 	Model            string
 	Backend          string
 	Quantity         int64
-	Unit             string // tokens | mb_hour
+	Unit             string // tokens | mb_hour | microcredits
 	CostMicrocredits int64
 }
 
@@ -71,6 +79,16 @@ func chargeTx(ctx context.Context, tx pgx.Tx, accountID int64, ev UsageEvent) (i
 	return balance, err
 }
 
+func bookStartCredits(ctx context.Context, tx pgx.Tx, accountID, amount int64) error {
+	_, err := chargeTx(ctx, tx, accountID, UsageEvent{
+		Kind:             kindStartCredits,
+		Quantity:         amount,
+		Unit:             "microcredits",
+		CostMicrocredits: -amount,
+	})
+	return err
+}
+
 func (s *Store) AddCredits(ctx context.Context, accountID, amount int64) (int64, error) {
 	var balance int64
 	err := s.pool.QueryRow(ctx,
@@ -87,10 +105,10 @@ func (s *Store) UsageSummary(ctx context.Context, accountID int64, since time.Ti
 	rows, err := s.pool.Query(ctx,
 		`SELECT kind, model, unit, count(*), sum(quantity), sum(cost_microcredits)
 		 FROM usage_events
-		 WHERE account_id = $1 AND created_at >= $2
+		 WHERE account_id = $1 AND created_at >= $2 AND kind NOT IN ($3, $4)
 		 GROUP BY kind, model, unit
 		 ORDER BY kind, model, unit`,
-		accountID, since,
+		accountID, since, kindStartCredits, kindCredits,
 	)
 	if err != nil {
 		return nil, err
@@ -190,6 +208,9 @@ func settleStorageTx(ctx context.Context, tx pgx.Tx, accountID int64, pricer Sto
 	}
 	if billedAt != nil {
 		elapsed := now.Sub(*billedAt)
+		if elapsed <= 0 {
+			return used, 0, nil // already paid beyond now; moving the mark back would bill that time twice
+		}
 		if cost = pricer.StorageCost(used, elapsed); cost > 0 {
 			_, err := chargeTx(ctx, tx, accountID, UsageEvent{
 				Kind:             "storage",

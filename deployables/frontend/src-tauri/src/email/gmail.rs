@@ -18,6 +18,7 @@ use tauri::State;
 use tokio::{fs::File, io::AsyncWriteExt, stream};
 
 use crate::email;
+use crate::email::gmail::decode::{decode_addresses, decode_text};
 use crate::email::gmail::repo::{GmailRepo, ListMessages};
 use crate::email::repo::{Label, Message};
 use crate::email::MailBox;
@@ -32,7 +33,10 @@ use crate::{
 pub type GmailApiClient = google_gmail1::Gmail<HttpsConnector<HttpConnector>>;
 
 pub mod auth;
+mod decode;
 mod drafts;
+pub mod mock;
+pub mod refetch;
 pub mod repo;
 mod retry;
 mod sync;
@@ -42,6 +46,7 @@ pub struct GmailClient {
     account_id: i64,
     email_addr: String,
     repo: GmailRepo,
+    db: DbPool,
     quota: retry::Quota,
     pub(super) draft_store: crate::email::drafts::store::Store,
     pub(super) draft_lock: tokio::sync::Mutex<()>,
@@ -72,6 +77,7 @@ impl GmailClient {
             account_id,
             email_addr,
             repo: GmailRepo::new(db_pool.clone(), account_id),
+            db: db_pool.clone(),
             quota: retry::Quota::new(),
             draft_store: crate::email::drafts::store::Store(db_pool),
             draft_lock: tokio::sync::Mutex::new(()),
@@ -164,9 +170,9 @@ impl GmailClient {
         let thread_id = msg.thread_id;
 
         let date_header = header_map.remove("date");
-        let from_addr = header_map.remove("from");
-        let to_addrs = header_map.remove("to");
-        let cc_addrs = header_map.remove("cc");
+        let from_addr = header_map.remove("from").map(decode_addresses);
+        let to_addrs = header_map.remove("to").map(decode_addresses);
+        let cc_addrs = header_map.remove("cc").map(decode_addresses);
         let subject = header_map.remove("subject").map(|value| {
             let raw = format!("Subject: {value}\r\n\r\n");
             mailparse::parse_headers(raw.as_bytes())
@@ -191,11 +197,11 @@ impl GmailClient {
             internal_date: msg.internal_date,
             provider_msg_id: msg.id,
             size_estimate: msg.size_estimate,
-            reply_to: header_map.remove("reply-to"),
+            reply_to: header_map.remove("reply-to").map(decode_addresses),
             message_id: header_map.remove("message-id"),
             in_reply_to: header_map.remove("in-reply-to"),
             references: header_map.remove("references"),
-            bcc_addrs: header_map.remove("bcc"),
+            bcc_addrs: header_map.remove("bcc").map(decode_addresses),
             mime_issues,
             metadata_loaded: true,
         })
@@ -283,6 +289,7 @@ impl GmailClient {
         provider_msg_id: String,
     ) -> Result<email::repo::MessageContents, AppError> {
         let mut part = part;
+        let headers = part.headers.take();
         if part.mime_type.as_deref() == Some("text/plain") {
             if let Some(body) = &mut part.body {
                 if body.data.is_none() && body.size == Some(0) && body.attachment_id.is_none() {
@@ -309,7 +316,7 @@ impl GmailClient {
         }
 
         // TODO: remove this copy, add lifetime to MessageContents
-        let body = String::from_utf8(body_data).map_err(|_| {
+        let body = decode_text(body_data, headers.as_deref()).ok_or_else(|| {
             error!("invalid UTF-8 message part for msg_id={provider_msg_id}");
             AppError::InvalidEmailBody
         })?;

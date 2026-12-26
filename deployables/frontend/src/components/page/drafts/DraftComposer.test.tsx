@@ -23,6 +23,7 @@ vi.mock("@/bindings", () => ({
     saveDraft: vi.fn(),
     syncDrafts: vi.fn(),
     sendDraft: vi.fn(),
+    deleteDraft: vi.fn(),
     emailListAccounts: vi.fn(),
     openGmail: vi.fn(),
     resolveSendAttempt: vi.fn(),
@@ -38,14 +39,19 @@ vi.mock("./RichTextEditor", () => ({
     readOnly: boolean;
     onChange: (c: { body_html: string; body_text: string }) => void;
   }) => (
-    <textarea
-      aria-label="Message body"
-      defaultValue={initialHtml}
-      disabled={readOnly}
-      onChange={(e) =>
-        onChange({ body_html: e.target.value, body_text: e.target.value })
-      }
-    />
+    <>
+      <div role="toolbar">
+        <input aria-label="Link URL" />
+      </div>
+      <textarea
+        aria-label="Message body"
+        defaultValue={initialHtml}
+        disabled={readOnly}
+        onChange={(e) =>
+          onChange({ body_html: e.target.value, body_text: e.target.value })
+        }
+      />
+    </>
   ),
 }));
 const draft = (status: Draft["status"]): Draft => ({
@@ -94,7 +100,7 @@ beforeEach(() => {
   });
   vi.mocked(commands.emailListAccounts).mockResolvedValue({
     status: "ok",
-    data: [{ id: "1", name: "me@example.com" }],
+    data: [{ id: "1", name: "me@example.com", signed_out: false }],
   });
 });
 afterEach(cleanup);
@@ -147,6 +153,39 @@ describe("composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(commands.sendDraft).toHaveBeenCalledTimes(1));
     expect(commands.sendDraft).toHaveBeenCalledWith("draft", 1);
+  });
+  it("sends with Ctrl+Enter from any field", async () => {
+    const d = draft("Local");
+    vi.mocked(commands.sendDraft).mockResolvedValue({
+      status: "ok",
+      data: { ...d, status: "Sent" },
+    });
+    show(d);
+    fireEvent.keyDown(screen.getByLabelText("Subject"), { key: "Enter" });
+    expect(commands.sendDraft).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByLabelText("Subject"), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(commands.sendDraft).toHaveBeenCalledTimes(1));
+  });
+  it("leaves Ctrl+Enter in the link field to the link", () => {
+    show(draft("Local"));
+    // not prevented, so the field still gets the key
+    expect(fireEvent.keyDown(screen.getByLabelText("Link URL"), { key: "Enter", ctrlKey: true })).toBe(true);
+    expect(commands.sendDraft).not.toHaveBeenCalled();
+  });
+  it("does not send a locked draft with Ctrl+Enter", () => {
+    show(draft("Unsupported"));
+    fireEvent.keyDown(screen.getByLabelText("Subject"), { key: "Enter", ctrlKey: true });
+    expect(commands.sendDraft).not.toHaveBeenCalled();
+  });
+  it("asks before discarding a draft", async () => {
+    vi.mocked(commands.deleteDraft).mockResolvedValue({ status: "ok", data: null });
+    show(draft("Local"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    expect(commands.deleteDraft).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    await waitFor(() => expect(commands.deleteDraft).toHaveBeenCalledWith("draft", 1));
   });
   it("shows the quoted original in a frame and keeps bodies out of the dev dump", () => {
     const d = draft("Local");

@@ -10,16 +10,58 @@ aime_defaults:
   app_dir: /opt/aime
   repo:
     url: "https://github.com/RapierXbox/aime.git"
+  # an https proxy in front of caddy, as caddy sees its address: ["192.0.2.7"]. only from there caddy takes
+  # the address of a client out of X-Forwarded-For, see the readme. every host in this list can fake addresses,
+  # so never put a whole network in here
+  trusted_proxies: []
   postgres:
     user: aime
     db: aime
     password: "{{ vault_postgres_password }}"
+    dump_dir: /var/backups/aime # a dump every night, how to restore one is in the readme
+    dump_keep_days: 14
+  billing:
+    enforce: true # false: no credits are no reason to refuse anybody, usage is booked all the same
+    start_credits: 250 # for a new account, how it was calculated is in the readme
+    signups_per_day: 20 # new accounts from one address, each one gets the start credits. 0 = no limit
   backup:
     max_mb: 5000 # per file, also the caddy body cap for /v1/backups
+    account_cap_gb: 5 # one account, all its backups together. 0 = no limit
     total_cap_gb: 40 # all accounts together, leave room for postgres on the same disk
+  # login with passkeys, needs a domain with https in front of caddy. both empty = off, see the readme
+  passkey:
+    rp_id: "" # aime.example.com
+    origins: "" # https://aime.example.com
+  # language models for /v1/chat. no backends and no models = off, how to fill it is in the readme
+  llm:
+    backends: {}
+    models: {}
+    api_keys: "{{ vault_llm_api_keys | default({}) }}" # name of the backend: key
+    # these count whatever aime.billing.enforce says, a call spends real money
+    account_day_credits: 100 # per account and utc day
+    day_credits: 1000 # all accounts together
+    month_credits: 10000
+    concurrency: 16 # calls at once
+    account_concurrency: 2 # of one account
+    account_per_minute: 10
+    max_body_kb: 128
+    timeout: 10m # one call from start to end, at most 30m
   grafana:
     admin_user: aime
     admin_password: "{{ vault_grafana_admin_password }}"
+  # onnx files and tokenizers, rev is the commit on huggingface. only the word table of the model is int8,
+  # so it gives the same on x86 and arm. a reranker is optional (dir: rerank), without one /v1/rerank answers 501
+  models:
+    - dir: embed # multilingual, MIT
+      repo: hotchpotch/bekko-embedding-v1-a8m
+      rev: c721113d59a1d91b447450324f51c4b3332c924a
+      file: onnx/model.onnx
+      sha256: 96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7
+    - dir: embed
+      repo: hotchpotch/bekko-embedding-v1-a8m
+      rev: c721113d59a1d91b447450324f51c4b3332c924a
+      file: tokenizer.json
+      sha256: 8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392
   wg:
     manage: true
     hub:

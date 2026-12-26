@@ -1,7 +1,17 @@
 name: Lint
 
+# branches are linted through their pull request, so a push does not run everything twice
 on:
   push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust:
@@ -10,19 +20,31 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: deployables/frontend/src-tauri
+
       - name: Install system dependencies (Tauri)
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev pkg-config build-essential
 
       - name: Install Task
-        uses: arduino/setup-task@v2
+        uses: arduino/setup-task@v3
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # compiled into the app, the real one is not in git
+      - name: Use the fake google client secret
+        run: cp fixtures/google_client_secret.json google_client_secret.json
+        working-directory: deployables/frontend/src-tauri
+
       - run: task lint:frontend:rs
       - run: task fmt:check:rs
+        if: ${{ !cancelled() }}
+      - run: task test:frontend:rs
         if: ${{ !cancelled() }}
 
   ts:
@@ -32,11 +54,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: deployables/frontend/package.json
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -46,22 +68,32 @@ jobs:
         working-directory: deployables/frontend
 
       - name: Install Task
-        uses: arduino/setup-task@v2
+        uses: arduino/setup-task@v3
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       # ponytail: no fmt:check:ts step, no TS formatter is configured yet
       - run: task lint:frontend:ts
+      - run: task test:frontend:ts
+        if: ${{ !cancelled() }}
 
   go:
     name: "Lint Go"
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: deployables/backend/go.mod
 
@@ -70,7 +102,7 @@ jobs:
           install-only: true
 
       - name: Install Task
-        uses: arduino/setup-task@v2
+        uses: arduino/setup-task@v3
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -78,3 +110,11 @@ jobs:
       - run: task lint:backend
       - run: task fmt:check:backend
         if: ${{ !cancelled() }}
+      - run: task test -- -race
+        if: ${{ !cancelled() }}
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
+      # the onnx files are behind a build tag, the steps above never look at them
+      - run: go vet -tags onnx ./...
+        if: ${{ !cancelled() }}
+        working-directory: deployables/backend

@@ -1,0 +1,220 @@
+name: Deploy check
+
+# runs the real ansible role against the runner itself. no secrets, no real server
+on:
+  pull_request:
+    paths:
+      - ansible/**
+      - deploy/**
+      - deployables/*/Dockerfile
+      - deployables/*/.dockerignore
+      - deployables/backend/internal/encode/**
+      - .github/scripts/**
+      - .github/workflows/deploy*.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-check-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  static:
+    name: Scripts, workflows, playbook
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck
+
+      - name: Actionlint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+
+      - name: Install Ansible
+        run: |
+          pip install --quiet -r ansible/requirements.txt ansible-lint==26.11.1
+          .github/scripts/fake-vault.sh
+
+      - name: Syntax check
+        run: ansible-playbook playbook.yml --syntax-check
+        working-directory: ansible
+
+      - name: Ansible lint
+        run: ansible-lint --offline playbook.yml
+        working-directory: ansible
+
+  server:
+    name: Fresh server (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # the int server is an arm board
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      WG_IP: 172.16.67.3
+      # same as in fake-vault.sh
+      GRAFANA_USER: aime
+      GRAFANA_PASSWORD: gr@f$ana'1
+      ANSIBLE_FORCE_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install Ansible
+        run: |
+          pip install --quiet -r ansible/requirements.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      # the role clones this checkout instead of github. the tunnel gets a hub that does not
+      # exist, so the interface and its ip are there but nothing leaves the runner
+      - name: Make this runner the int server
+        run: |
+          git checkout -q -B ci
+          .github/scripts/fake-vault.sh
+          cat > ansible/ci.yml << EOF
+          ansible_connection: local
+          ansible_python_interpreter: /usr/bin/python3
+          aime_host:
+            repo:
+              url: file://$GITHUB_WORKSPACE
+              version: ci
+            wg:
+              manage: true
+              address: $WG_IP
+              hub:
+                endpoint: 127.0.0.1:51999
+          EOF
+
+      - name: First run
+        run: ansible-playbook playbook.yml --limit int -e @ci.yml
+        working-directory: ansible
+
+      - name: Check the stack
+        run: .github/scripts/check-stack.sh "$WG_IP"
+
+      - name: Check the billing settings of int
+        run: |
+          docker exec aime-backend-1 printenv BILLING_ENFORCE | grep -x false
+          docker exec aime-backend-1 printenv START_CREDITS | grep -xE '[1-9][0-9]*'
+          docker exec aime-backend-1 printenv SIGNUPS_PER_DAY | grep -xE '[1-9][0-9]*'
+
+      - name: A dump of the database can be restored
+        run: |
+          db() { docker exec aime-db-1 psql -U aime -d aime -qAt -v ON_ERROR_STOP=1 -c "$1"; }
+          accounts() { db "SELECT count(*) FROM accounts"; }
+          add() { db "INSERT INTO accounts (email, password_hash, password_salt) VALUES ('$1@example.com', '', '')"; }
+          # the first one may be from before the tables were there, so a new one with an account in it
+          add kept
+          sudo sh -c 'rm /var/backups/aime/aime-*.dump'
+          docker restart aime-db-dump-1
+          for _ in {1..30}; do
+            dump=$(sudo find /var/backups/aime -name 'aime-*.dump')
+            [[ $dump ]] && break
+            sleep 1
+          done
+          add late
+          sudo deploy/db-dump/restore.sh /etc/hostname && { echo "restored something that is no dump"; exit 1; }
+          [[ $(accounts) == 2 ]]
+          out=$(sudo deploy/db-dump/restore.sh "$dump")
+          echo "$out"
+          .github/scripts/check-stack.sh "$WG_IP" # waits for the backend
+          [[ $(accounts) == 1 ]]
+          sudo deploy/db-dump/restore.sh "$(grep -om1 'before_restore_[0-9_]*' <<< "$out")"
+          .github/scripts/check-stack.sh "$WG_IP"
+          [[ $(accounts) == 2 ]]
+
+      - name: Bad settings stop the deploy
+        run: |
+          for bad in '"trusted_proxies": ["proxy.example.com"]' '"trusted_proxies": ["192.0.2.999"]' '"trusted_proxies": "192.0.2.7"' \
+            '"trusted_proxies": ["10.0.0.0/8"]' '"trusted_proxies": ["0.0.0.0/0"]' '"trusted_proxies": ["::/0"]' '"billing": {"signups_per_day": -1}' \
+            '"billing": {"enforce": "flase"}' '"billing": {"start_credits": -1}' '"billing": {"start_credits": 1000001}'; do
+            if ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e "{\"aime_group\": {\"env\": \"int\", $bad}}" > /tmp/bad.log; then
+              echo "deployed with $bad"; exit 1
+            fi
+            grep -q 'has to be a list of ip addresses' /tmp/bad.log || { cat /tmp/bad.log; exit 1; }
+          done
+          for bad in '{"backends": {"claude": {"type": "anthropic"}}}' '{"backends": {"claude": {"type": "claude"}}, "models": {"a": {"backend": "claude"}}}' \
+            '{"backends": {"claude": {"type": "anthropic"}}, "models": {"a": {"backend": "claude"}}}' \
+            '{"backends": {"own": {"type": "openai"}}, "models": {"a": {"backend": "other"}}}' \
+            '{"backends": {"own": {"type": "openai"}}, "models": {"a": {"backend": "own", "model": "any"}}}' '{"day_credits": 0}' '{"timeout": 10}'; do
+            if ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e "{\"aime_group\": {\"env\": \"int\", \"llm\": $bad}}" > /tmp/bad.log; then
+              echo "deployed with $bad"; exit 1
+            fi
+            grep -q 'aime.llm needs backends' /tmp/bad.log || { cat /tmp/bad.log; exit 1; }
+          done
+        working-directory: ansible
+
+      # the images of the stack once more, with a second proxy in front of caddy
+      - name: Check the client address behind another proxy
+        run: .github/scripts/check-proxy.sh -e @ci.yml
+
+      # the pinned files against the original python models, with the runtime of the image
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: deployables/backend/go.mod
+          cache-dependency-path: deployables/backend/go.sum
+
+      - name: Check the models
+        run: |
+          docker cp -L aime-backend-1:/usr/lib/libonnxruntime.so /tmp/libonnxruntime.so
+          TEST_MODEL_DIR=/opt/aime/models ONNXRUNTIME_LIB=/tmp/libonnxruntime.so go test -tags onnx -v ./internal/encode
+        working-directory: deployables/backend
+
+      - name: Second run changes nothing
+        run: |
+          ANSIBLE_FORCE_COLOR=0 ansible-playbook playbook.yml --limit int -e @ci.yml | tee /tmp/second.log
+          grep -E '^aime-int .* changed=0 .* failed=0' /tmp/second.log
+        working-directory: ansible
+
+      # the model is never called here, starting with these settings is enough
+      - name: A changed config reaches the running containers
+        run: |
+          cat > changed.yml << 'EOF'
+          vault_llm_api_keys: {claude: 'k''e$y', other: not-used}
+          aime_group:
+            env: int
+            backup: {max_mb: 4000}
+            llm:
+              backends:
+                claude: {type: anthropic}
+              models:
+                standard: {backend: claude, model: claude-opus-5-6, context_tokens: 1000000, max_tokens: 8192, input_price: 400000000,
+                  output_price: 2000000000, cache_read_price: 20000000, cache_write_price: 500000000}
+          EOF
+          ansible-playbook playbook.yml --limit int --tags deploy -e @ci.yml -e @changed.yml
+          docker exec aime-backend-1 printenv LLM_API_KEYS | jq -e '. == {"claude": "k'"'"'e$y"}'
+          docker logs aime-backend-1 2>&1 | grep '"msg":"chat calls are on"'
+          docker exec aime-caddy-1 grep 'max_size 4000MiB' /etc/caddy/Caddyfile
+          docker exec aime-backend-1 printenv BILLING_ENFORCE | grep -x true # the default, prod has nothing else
+          ../.github/scripts/check-stack.sh "$WG_IP"
+        working-directory: ansible
+
+      - name: Docker comes up before the tunnel, like after a reboot
+        run: |
+          sudo systemctl stop wg-quick@wg0
+          sudo systemctl restart docker
+          sudo systemctl start wg-quick@wg0
+          .github/scripts/check-stack.sh "$WG_IP"
+
+      - name: Show the stack
+        if: failure()
+        run: |
+          docker ps -a
+          docker ps -aq | xargs -r -n 1 docker logs --tail 50

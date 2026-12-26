@@ -1,20 +1,20 @@
 import { Separator } from "@/components/ui/separator";
 
 import React from "react";
-import googleSigninLight from "@/assets/google_signin_light.svg";
-import googleSigninDark from "@/assets/google_signin_dark.svg";
 import { Button } from "@/components/ui/button";
-import { commands, type ListEmailEntry } from "@/bindings";
+import type { ListEmailEntry } from "@/bindings";
 import { Progress as ProgressBar } from "radix-ui";
-import { useQuery } from "@tanstack/react-query";
-import { qk } from "@/lib/queryKeys";
+import AddGoogleAccount from "@/components/AddGoogleAccount";
+import { useAccounts } from "@/lib/useAccounts";
 import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
+import AimeGate from "./AimeGate";
+import AimeProfile from "./AimeProfile";
 
 const syncBtnText = {
   idle: "Sync",
-  syncing: "⏳",
-  ok: "☑️",
-  error: "❌",
+  syncing: "Syncing…",
+  ok: "Synced",
+  error: "Retry sync",
 } as const;
 
 // a singular entry with sync and refresh buttons
@@ -37,16 +37,42 @@ const EmailAccEntry: React.FC<{ acc: ListEmailEntry }> = ({ acc }) => {
 
           <span className="font-medium mr-auto">{acc.name}</span>
 
-          <Button onClick={() => sync(acc.id)}>{syncBtnText[status]}</Button>
-          <Button variant="destructive" onClick={() => sync(acc.id, true)}>
-            Full Sync
-          </Button>
+          {acc.signed_out ? (
+            <AddGoogleAccount />
+          ) : (
+            <>
+              <Button
+                disabled={status === "syncing"}
+                onClick={() => sync(acc.id)}
+              >
+                {syncBtnText[status]}
+              </Button>
+              <Button variant="destructive" onClick={() => sync(acc.id, true)}>
+                Full Sync
+              </Button>
+            </>
+          )}
         </div>
+        {acc.signed_out && (
+          <p role="alert" className="text-xs text-destructive">
+            Signed out, the stored login could not be read. Your mail stays here.
+            Sign in as {acc.name} to sync and send again.
+          </p>
+        )}
 
         {progress !== null && (
           <div className="flex flex-col gap-1.5">
             {statusMessage !== null && (
-              <span className="text-xs text-shimmer">{statusMessage}</span>
+              <span
+                role={status === "error" ? "alert" : "status"}
+                className={
+                  status === "error"
+                    ? "text-xs text-destructive"
+                    : "text-xs text-shimmer"
+                }
+              >
+                {statusMessage}
+              </span>
             )}
             <ProgressBar.Root
               value={progress * 100}
@@ -70,64 +96,19 @@ const EmailAccEntry: React.FC<{ acc: ListEmailEntry }> = ({ acc }) => {
 };
 
 const AccountSettings: React.FC = () => {
-  const email_accs = useQuery({
-    queryKey: qk.accounts,
-    queryFn: () =>
-      commands.emailListAccounts().then((it) => {
-        if (it.status === "error") throw it.error;
-        return it.data;
-      }),
-  });
-
-  const user = {
-    name: "John Doe",
-    email: "john.doe@example.com",
-  };
+  const email_accs = useAccounts();
 
   return (
     <section className="flex flex-col gap-2 w-full">
       <span className="text-2xl font-heading">Account</span>
-      <div className="flex ">
-        <div
-          id="user-avatar"
-          className="h-16 w-16 rounded-full bg-muted
-                 text-muted-foreground flex items-center justify-center
-                 outline outline-border text-2xl"
-        >
-          {user.name.substring(0, 2).toLocaleUpperCase()}
-        </div>
-        <div className="flex flex-col ml-4 gap-1">
-          <span className="font-medium">{user.name}</span>
-          <span className="text-sm text-muted-foreground">{user.email}</span>
-        </div>
-      </div>
+      <AimeGate>
+        <AimeProfile />
+      </AimeGate>
       <span className="text-xl font-heading">E-Mail Accounts</span>
       <div className="flex flex-col">
-        <div id="" className="flex flex-row py-3">
-          <span className="">Add Account</span>
-          <button
-            className="ml-auto"
-            onClick={() => {
-              commands.registerGmailAccount().then((it) => {
-                console.log(it);
-                if (it.status === "error") {
-                  throw it.error;
-                }
-
-              });
-            }}
-          >
-            <img
-              src={googleSigninLight}
-              alt="Sign in with Google"
-              className="block dark:hidden"
-            />
-            <img
-              src={googleSigninDark}
-              alt="Sign in with Google"
-              className="hidden dark:block"
-            />
-          </button>
+        <div className="flex items-center py-3">
+          <span className="mr-auto">Add Account</span>
+          <AddGoogleAccount />
         </div>
 
         <Separator

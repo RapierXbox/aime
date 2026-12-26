@@ -1,25 +1,29 @@
 #![allow(unused)]
 
 use crate::error::SqlxError;
-use ecow::EcoString;
 use email::gmail;
 use log::{debug, error, warn};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
     ConnectOptions,
 };
 use std::{fs, time::Duration};
-use tauri::{async_runtime, ipc::Channel, App, Manager};
+use tauri::{async_runtime, App, Manager};
 use tauri_specta::{collect_commands, collect_events, Builder};
 use thiserror::Error;
 
 #[cfg(debug_assertions)]
 use specta_typescript::Typescript;
 
+mod aime;
+mod backup;
 mod email;
 pub mod error;
+mod jobs;
+mod loopback;
+mod search;
 mod secret_store;
 
 pub use error::AppError;
@@ -27,28 +31,9 @@ pub use error::AppError;
 /// The keyring service name used for storing Gmail refresh tokens.
 pub const KEYRING_SERVICE: &str = "aime";
 
-// TODO: maybe create a more sophisticated progress tracker
-// where you can create sections and Updates show inside those sections so progress doesnt jump around
-
-#[derive(specta::Type, Debug, Clone, Serialize)]
-pub enum Progress {
-    Update {
-        #[specta(type = specta_typescript::Number)]
-        completed: u64,
-        #[specta(type = specta_typescript::Number)]
-        out_of: Option<u64>,
-    },
-    Message(IpcEcoString),
-}
-
-pub trait ProgressReporter {
-    fn report(&self, update: Progress);
-    fn report_message(&self, message: EcoString);
-}
-
 /// Tells the frontend which cached queries are stale.
 /// Message-level events cover all messages of an account, not single messages.
-#[derive(specta::Type, Debug, Clone, PartialEq, Serialize, tauri_specta::Event)]
+#[derive(specta::Type, Debug, Clone, PartialEq, Serialize, Deserialize, tauri_specta::Event)]
 pub enum InvalidateEvent {
     GetMessage { account_id: String },
     ListMessages { account_id: String },
@@ -71,6 +56,8 @@ fn command_builder() -> Builder<tauri::Wry> {
         // Then register them (separated by a comma)
         .commands(collect_commands![
             gmail::register_gmail_account,
+            gmail::mock::dev_set_mailbox,
+            jobs::subscribe_jobs,
             email::email_list_accounts,
             email::dev_email_full_sync,
             email::email_sync,
@@ -85,9 +72,53 @@ fn command_builder() -> Builder<tauri::Wry> {
             email::drafts::delete_draft,
             email::drafts::send_draft,
             email::drafts::resolve_send_attempt,
-            email::drafts::open_gmail
+            email::drafts::open_gmail,
+            aime::aime_auth,
+            aime::aime_sign_up,
+            aime::aime_log_in,
+            aime::aime_log_out,
+            aime::aime_log_out_everywhere,
+            aime::aime_account,
+            aime::aime_usage,
+            aime::aime_passkeys_offered,
+            aime::aime_list_passkeys,
+            aime::aime_add_passkey,
+            aime::aime_cancel_passkey,
+            aime::aime_rename_passkey,
+            aime::aime_delete_passkey,
+            aime::aime_list_devices,
+            aime::aime_rename_device,
+            aime::aime_remove_device,
+            aime::aime_create_enrollment_token,
+            aime::aime_change_password,
+            aime::aime_delete_account,
+            search::search_index,
+            search::search_set_enabled,
+            search::search_resume,
+            search::search_mail,
+            backup::backup_status,
+            backup::backup_new_key,
+            backup::backup_keep_new_key,
+            backup::backup_enter_key,
+            backup::backup_forget_key,
+            backup::backup_claim_key,
+            backup::backup_forget_old_key,
+            backup::backup_remove_local,
+            backup::backup_list,
+            backup::backup_create,
+            backup::backup_restore,
+            backup::backup_delete,
+            backup::backup_use_copy,
+            backup::backup_delete_copy
         ])
-        .events(collect_events![InvalidateEvent])
+        .events(collect_events![
+            InvalidateEvent,
+            jobs::Job,
+            aime::AimeAuth,
+            search::SearchIndex,
+            backup::BackupActivity
+        ])
+        .constant("JOB_HISTORY", jobs::HISTORY)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -101,8 +132,15 @@ pub fn run() {
 
     let invoke_handler = builder.invoke_handler();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_keyring::init())
+    let mut app = tauri::Builder::default();
+    // first, so that a second start ends before anything touches the database
+    #[cfg(desktop)]
+    {
+        app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main_window(app)
+        }));
+    }
+    app.plugin(tauri_plugin_keyring::init())
         // run the setup fn below
         .setup(move |app| {
             builder.mount_events(app);
@@ -113,7 +151,23 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+/// A second start only brings the window of this one to the front
+#[cfg(desktop)]
+fn show_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    // a minimized window does not come to the front by getting the focus
+    for result in [window.unminimize(), window.show(), window.set_focus()] {
+        result
+            .inspect_err(|e| warn!("could not show the window: {e}"))
+            .ok();
+    }
+}
+
 pub type DbPool = sqlx::sqlite::SqlitePool;
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // add level filter info  for debug builds
@@ -136,6 +190,13 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
 
+    app.manage(jobs::Jobs::new(app.handle().clone()));
+
+    #[cfg(desktop)]
+    if tauri::is_dev() {
+        add_dev_menu(app.handle())?;
+    }
+
     // --- db setup
     let sqlx_dir = app.path().app_data_dir()?.join("aime.sqlite");
     if let Some(parent) = sqlx_dir.parent() {
@@ -143,6 +204,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let path_str = sqlx_dir.to_str().ok_or(AppError::MissingDbPath)?;
     debug!("db_path={path_str:?}");
+
+    // changes to another copy of the database if a restore was confirmed before the restart
+    let backup_dir = sqlx_dir.with_file_name("backup");
+    let restored = async_runtime::block_on(backup::files::change_database(&sqlx_dir, &backup_dir));
 
     // connect_lazy needs an async context
     let pres: Result<_, AppError> = async_runtime::block_on(async {
@@ -158,7 +223,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .optimize_on_close(true, None),
             );
 
-        sqlx::migrate!().run(&pool).await.map_err(|e| {
+        MIGRATOR.run(&pool).await.map_err(|e| {
             error!("Failed to run migrations: {e:?}");
             SqlxError::Other
         })?;
@@ -173,32 +238,57 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     app.manage(pool);
 
+    aime::setup(app);
+    search::setup(app);
+    backup::setup(app, backup_dir, restored.err());
+
     Ok(())
 }
 
-impl ProgressReporter for Channel<Progress> {
-    fn report(&self, update: Progress) {
-        self.send(update)
-            .inspect_err(|e| warn!("failed to report progress: {e:?}"))
-            .ok();
-    }
+/// Adds "Dev > Dev Window" to the app menu. The page is only served by the dev server.
+#[cfg(desktop)]
+fn add_dev_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, Submenu};
 
-    fn report_message(&self, message: EcoString) {
-        self.send(Progress::Message(IpcEcoString(message)))
-            .inspect_err(|e| warn!("failed to report message: {e:?}"))
-            .ok();
-    }
+    let item = MenuItem::with_id(
+        app,
+        "devtools",
+        "Dev Window",
+        true,
+        Some("CmdOrCtrl+Shift+D"),
+    )?;
+    let menu = Menu::default(app)?;
+    menu.append(&Submenu::with_items(app, "Dev", true, &[&item])?)?;
+    app.set_menu(menu)?;
+
+    app.on_menu_event(|app, event| {
+        if event.id() != "devtools" {
+            return;
+        }
+        // creating a window inside an event handler deadlocks on Windows
+        let app = app.clone();
+        async_runtime::spawn(async move {
+            if let Err(e) = open_dev_window(&app) {
+                error!("failed to open the dev window: {e:?}");
+            }
+        });
+    });
+    Ok(())
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(transparent)]
-pub struct IpcEcoString(pub EcoString);
-
-impl Type for IpcEcoString {
-    // just a string over the wire
-    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
-        String::definition(types)
+#[cfg(desktop)]
+fn open_dev_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("devtools") {
+        window.unminimize()?;
+        return window.set_focus();
     }
+    let url = tauri::WebviewUrl::App("devtools.html".into());
+    tauri::WebviewWindowBuilder::new(app, "devtools", url)
+        .title("aime devtools")
+        .inner_size(420.0, 880.0)
+        .min_inner_size(380.0, 0.0)
+        .build()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -207,7 +297,12 @@ mod tests {
 
     #[test]
     fn export_bindings() {
-        super::command_builder().export(specta_typescript::Typescript::default(), concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts")).unwrap();
+        super::command_builder()
+            .export(
+                specta_typescript::Typescript::default(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts"),
+            )
+            .unwrap();
     }
 
     #[test]

@@ -609,7 +609,8 @@ async fn file_reopen_preserves_fields_and_pending_send_and_upgrade_preserves_mes
         "Existing"
     );
     pool.close().await;
-    std::fs::remove_file(path).unwrap();
+    // cleanup only, windows may still hold the file for a moment
+    let _ = std::fs::remove_file(path);
 }
 
 #[tokio::test]

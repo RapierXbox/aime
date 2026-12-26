@@ -1,11 +1,11 @@
 import { create } from "zustand";
-import { Channel } from "@tauri-apps/api/core";
 import { syncDraftAccount } from "./DraftStore";
 import {
   commands,
+  events,
   type AppError,
   type GmailApiError,
-  type Progress,
+  type Job,
 } from "@/bindings";
 
 // TODO: rename to TaskStore for all asynchronous global tasks
@@ -82,21 +82,12 @@ export const useSyncStore = create<SyncStore>()((set, get) => ({
 
     if (get().byAccount[accountId]?.status === "syncing") return;
 
-    const chan = new Channel<Progress>();
-    chan.onmessage = (p) => {
-      if (p.Update) {
-        set_({ progress: p.Update.completed / p.Update.out_of });
-      } else if (p.Message) {
-        set_({ statusMessage: p.Message });
-      }
-    };
-
     set_({ status: "syncing", progress: null, statusMessage: null });
 
     const req = full
       // forcing a full sync is meant for dev only
-      ? commands.devEmailFullSync(accountId, chan)
-      : commands.emailSync(accountId, chan);
+      ? commands.devEmailFullSync(accountId)
+      : commands.emailSync(accountId);
 
     void Promise.allSettled([req, syncDraftAccount(accountId)]).then(
       ([mail, drafts]) => {
@@ -115,11 +106,41 @@ export const useSyncStore = create<SyncStore>()((set, get) => ({
 
         // errors stay visible until the next sync
         if (ok)
-          setTimeout(() => set_({ status: "idle", progress: null }), 5000);
+          setTimeout(() => {
+            // the next sync may already be running
+            if (get().byAccount[accountId]?.status === "ok")
+              set_({ status: "idle", progress: null });
+          }, 5000);
       },
     );
   },
 }));
+
+export function showSyncJob({ account_id, status }: Job) {
+  if (account_id === null || status.type !== "Running") return;
+  const { step, progress } = status;
+  useSyncStore.setState(({ byAccount }) => {
+    const current = byAccount[account_id];
+    // a late event must not overwrite the result
+    if (current?.status !== "syncing") return {};
+    return {
+      byAccount: {
+        ...byAccount,
+        [account_id]: {
+          ...current,
+          statusMessage: step ?? current.statusMessage,
+          // a new step has no progress yet, keep the bar where it is
+          progress: progress
+            ? progress.completed / (progress.total || 1)
+            : (current.progress ?? 0),
+        },
+      },
+    };
+  });
+}
+
+export const subscribeSyncJobs = () =>
+  events.job.listen(({ payload }) => showSyncJob(payload));
 
 export const accountSyncState = (
   state: SyncStore,

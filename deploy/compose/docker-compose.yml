@@ -1,9 +1,17 @@
 name: "aime"
 
+# docker keeps logs forever by default, caddy alone writes a line per request
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 services:
   db:
     image: "postgres:18" # major pin: a bump refuses the existing data dir
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-aime}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aime}
@@ -18,10 +26,46 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432" # local debugging only
 
+  # the only copy of accounts and credits apart from the volume of db, see the readme
+  db-dump:
+    image: "postgres:18" # same as db, pg_dump must not be older than the server
+    profiles: ["edge"]
+    restart: unless-stopped
+    init: true # so it stops at once, with the signal below
+    stop_signal: SIGTERM # the image says SIGINT, which bash sits out while it sleeps
+    logging: *logging
+    labels:
+      aime.config-hash: ${CONFIG_HASH:-}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: [bash, /dump.sh]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-aime}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-aime}
+      PGDATABASE: ${POSTGRES_DB:-aime}
+      KEEP_DAYS: ${DB_DUMP_KEEP_DAYS:-14}
+    volumes:
+      - ../db-dump/dump.sh:/dump.sh:ro
+      - ${DB_DUMP_DIR:-../../db-dumps}:/dumps
+    healthcheck: # the newest one is from today or yesterday
+      test: ["CMD-SHELL", "find /dumps -name 'aime-*.dump' -mmin -1560 | grep -q ."]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
   backend:
     build:
       context: ../../deployables/backend
     restart: unless-stopped
+    stop_grace_period: 20s # the server gives open requests 10s
+    logging: *logging
+    labels:
+      aime.config-hash: ${CONFIG_HASH:-} # see .env.j2
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     depends_on:
@@ -32,13 +76,33 @@ services:
       APP_ENV: ${APP_ENV:-dev}
       BACKEND: ${BACKEND:-onnx}
       MODEL_DIR: /models
-      EMBED_POOLING: ${EMBED_POOLING:-cls}
+      EMBED_POOLING: ${EMBED_POOLING:-mean}
       BILLING_ENFORCE: ${BILLING_ENFORCE:-true}
+      START_CREDITS: ${START_CREDITS:-0}
+      SIGNUPS_PER_DAY: ${SIGNUPS_PER_DAY:-0}
       TRUST_PROXY: "true" # only reachable through caddy
       BACKUP_DIR: /backups
       MAX_BACKUP_MB: ${MAX_BACKUP_MB:-5000}
+      BACKUP_ACCOUNT_CAP_GB: ${BACKUP_ACCOUNT_CAP_GB:-5}
       BACKUP_TOTAL_CAP_GB: ${BACKUP_TOTAL_CAP_GB:-0}
-      DATABASE_URL: postgres://${POSTGRES_USER:-aime}:${POSTGRES_PASSWORD:-aime}@db:5432/${POSTGRES_DB:-aime}?sslmode=disable
+      PASSKEY_RP_ID: ${PASSKEY_RP_ID:-} # empty = passkeys are off
+      PASSKEY_ORIGINS: ${PASSKEY_ORIGINS:-}
+      LLM_BACKENDS: ${LLM_BACKENDS:-} # these three empty = /v1/chat is off, see the readme
+      LLM_MODELS: ${LLM_MODELS:-}
+      LLM_API_KEYS: ${LLM_API_KEYS:-}
+      LLM_ACCOUNT_DAY_CREDITS: ${LLM_ACCOUNT_DAY_CREDITS:-100}
+      LLM_DAY_CREDITS: ${LLM_DAY_CREDITS:-1000}
+      LLM_MONTH_CREDITS: ${LLM_MONTH_CREDITS:-10000}
+      LLM_CONCURRENCY: ${LLM_CONCURRENCY:-16}
+      LLM_ACCOUNT_CONCURRENCY: ${LLM_ACCOUNT_CONCURRENCY:-2}
+      LLM_ACCOUNT_PER_MINUTE: ${LLM_ACCOUNT_PER_MINUTE:-10}
+      LLM_MAX_BODY_KB: ${LLM_MAX_BODY_KB:-128}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-10m}
+      # the login goes in through the PG vars, in the url special characters would need escaping
+      DATABASE_URL: postgres://db:5432/?sslmode=disable
+      PGUSER: ${POSTGRES_USER:-aime}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-aime}
+      PGDATABASE: ${POSTGRES_DB:-aime}
     volumes:
       - ${MODELS_DIR:-../../models}:/models:ro # unused with BACKEND=stub
       - backup-data:/backups
@@ -49,13 +113,18 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
-      start_period: 10s
+      start_period: 120s # loading both models takes a while on small hosts
+
   caddy:
     build:
       context: ../../deployables/frontend # caddy image with the built spa in /srv
     profiles: ["edge"] # not needed for local dev for now
     restart: unless-stopped
-    depends_on: 
+    logging: *logging
+    labels:
+      aime.config-hash: ${CONFIG_HASH:-}
+    security_opt: [no-new-privileges:true]
+    depends_on:
       backend:
         condition: service_healthy
     ports:
@@ -64,19 +133,30 @@ services:
       - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     profiles: ["monitoring"]
     restart: unless-stopped
+    logging: *logging
+    labels:
+      aime.config-hash: ${CONFIG_HASH:-}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     volumes:
       - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
     expose:
       - "9090" # internal only
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.1
     profiles: ["monitoring"]
     restart: unless-stopped
+    logging: *logging
+    labels:
+      aime.config-hash: ${CONFIG_HASH:-}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     depends_on: [prometheus]
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}

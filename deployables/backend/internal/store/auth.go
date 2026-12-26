@@ -92,12 +92,9 @@ func (s *Store) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	return err
 }
 
-// deleteSessions revokes every session of the account; keep (a token hash) survives if not nil
-func (s *Store) DeleteSessions(ctx context.Context, accountID int64, keep []byte) (int64, error) {
-	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM sessions WHERE account_id = $1 AND ($2::bytea IS NULL OR token_hash <> $2)`,
-		accountID, keep,
-	)
+// deleteSessions revokes every session of the account
+func (s *Store) DeleteSessions(ctx context.Context, accountID int64) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE account_id = $1`, accountID)
 	if err != nil {
 		return 0, err
 	}

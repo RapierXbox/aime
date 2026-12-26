@@ -16,6 +16,8 @@ export function emailError(error: unknown): string {
   const messages: Record<string, string> = {
     DraftRevisionConflict:
       "The saved draft changed. Review both versions before continuing.",
+    AccountNotFound:
+      "This account is signed out. Sign in again in Settings, under Account.",
     DraftLocked: "This draft is locked while its Gmail status is resolved.",
     InvalidRecipients:
       "Check recipient addresses and subject. At least one recipient is required to send.",

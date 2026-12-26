@@ -2,10 +2,9 @@ use std::collections::HashSet;
 
 use google_gmail1::api::ListMessagesResponse;
 use log::{error, info, trace};
-use tauri::ipc::Channel;
 
 use crate::email::repo::{AccountConfig, HistoryID, MessageSkeleton, NeedsCacheInvalidate};
-use crate::{AppError, InvalidateEvent, Progress, ProgressReporter};
+use crate::{jobs::UpdateChannel, AppError, InvalidateEvent};
 
 use super::{GmailApiError, GmailClient};
 
@@ -14,7 +13,7 @@ impl GmailClient {
     // todo: return u64
     pub async fn full_sync(
         &self,
-        updates: Channel<Progress>,
+        updates: UpdateChannel,
     ) -> Result<Vec<InvalidateEvent>, AppError> {
         // TODO: include spam/trash? decide: lazy sync inboxes?
 
@@ -32,7 +31,7 @@ impl GmailClient {
             return Err(AppError::GmailResponseIncomplete);
         };
 
-        updates.report_message("Full Sync: Fetching Emails".into());
+        updates.report_message("Full Sync: Fetching Emails");
         let listed_ids = self
             .fetch_and_store_message_skeletons(updates.clone())
             .await?;
@@ -44,12 +43,12 @@ impl GmailClient {
 
         // Message bodies never change, only their labels do. Listing each label costs a few
         // requests, refetching every cached message would cost one request per message.
-        updates.report_message("Updating Labels".into());
+        updates.report_message("Updating Labels");
         let status = self.refresh_cached_labels(&updates).await?;
         self.add_message_events(status, &mut events);
 
         // only download messages we don't have yet
-        updates.report_message("Loading Emails".into());
+        updates.report_message("Loading Emails");
         let status = self
             .backfill_messages(self.repo.stream_message_skeletons().await?, updates.clone())
             .await?;
@@ -82,15 +81,22 @@ impl GmailClient {
     /// returning the ids of every listed message
     async fn fetch_and_store_message_skeletons(
         &self,
-        progress: Channel<Progress>,
+        progress: UpdateChannel,
     ) -> Result<HashSet<String>, AppError> {
         // https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list
         // list the first 500 messages
         let res = self.list_messages_page(None, None, &progress).await?;
 
-        let Some(messages) = &res.messages else {
-            error!("messages_list returned no messages field {res:#?}");
-            return Err(AppError::GmailResponseIncomplete);
+        let messages = match res.messages {
+            Some(messages) => messages,
+            // an empty mailbox has no messages field
+            None if res.next_page_token.is_none() && res.result_size_estimate == Some(0) => {
+                Vec::new()
+            }
+            None => {
+                error!("messages_list returned no messages field");
+                return Err(AppError::GmailResponseIncomplete);
+            }
         };
 
         self.repo.insert_skeleton_messages(&messages).await?;
@@ -99,13 +105,9 @@ impl GmailClient {
 
         let mut next_page_token = res.next_page_token;
         // until no new page token is returned,
-        let mut id = 1;
         while let Some(token) = next_page_token {
-            id += 1;
-            progress.report(Progress::Update {
-                completed: id,
-                out_of: Some(10.max(id + 2)),
-            });
+            // how many mails there are is only known at the end
+            progress.report_message(&format!("Listing mails, {} found", listed_ids.len()));
 
             info!("fetching messages page token={token}");
 
@@ -143,7 +145,7 @@ impl GmailClient {
         &self,
         label: Option<&str>,
         page_token: Option<&str>,
-        updates: &Channel<Progress>,
+        updates: &UpdateChannel,
     ) -> Result<ListMessagesResponse, GmailApiError> {
         let mut backoff = self.quota.retrying(Some(updates)).await;
         let mut call = self
@@ -170,7 +172,7 @@ impl GmailClient {
     /// Changes made while this runs are picked up by the next partial sync.
     async fn refresh_cached_labels(
         &self,
-        updates: &Channel<Progress>,
+        updates: &UpdateChannel,
     ) -> Result<NeedsCacheInvalidate, AppError> {
         let labels = self.repo.label_ids().await?;
         let total = labels.len() as u64;
@@ -200,10 +202,7 @@ impl GmailClient {
             if let NeedsCacheInvalidate::Yes = self.repo.set_label_members(label, &ids).await? {
                 changed = NeedsCacheInvalidate::Yes;
             }
-            updates.report(Progress::Update {
-                completed: i as u64 + 1,
-                out_of: Some(total),
-            });
+            updates.report(i as u64 + 1, total);
         }
 
         Ok(changed)
@@ -213,7 +212,7 @@ impl GmailClient {
     pub(super) async fn fetch_and_store_skeleton(
         &self,
         s: MessageSkeleton,
-        updates: &Channel<Progress>,
+        updates: &UpdateChannel,
     ) -> Result<(), AppError> {
         let (_, msg) = self
             .client
@@ -239,6 +238,36 @@ mod tests {
 
     /// The mock answers in order, so an extra `messages.get` for the cached message
     /// would receive a wrong response and fail the sync.
+    #[tokio::test]
+    async fn full_sync_of_an_empty_mailbox_works() {
+        // one connection, since every connection to sqlite::memory: is its own database
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        let config = r#"{"Gmail":{"history_id":"KnownStale","scopes":[]}}"#;
+        sqlx::query("INSERT INTO email_accounts (id, email, account_name, account_config) VALUES (1, 'a@b.c', 'test', ?)")
+            .bind(config)
+            .execute(&db)
+            .await
+            .unwrap();
+        let gmail = mock_gmail(vec![
+            (200, json!({"historyId": "7"}).to_string()),
+            (200, json!({"resultSizeEstimate": 0}).to_string()),
+        ])
+        .await;
+        let client = GmailClient::new(1, db.clone(), "a@b.c".into(), gmail);
+        client.full_sync(UpdateChannel::default()).await.unwrap();
+
+        let stored: String = sqlx::query_scalar("SELECT account_config FROM email_accounts")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(stored.contains(r#""LastSynced":"7""#), "{stored}");
+    }
+
     #[tokio::test]
     async fn full_sync_downloads_only_missing_messages_and_refreshes_labels() {
         // a file, since every pooled connection to sqlite::memory: is its own database
@@ -289,7 +318,7 @@ mod tests {
         ])
         .await;
         let client = GmailClient::new(1, db.clone(), "a@b.c".into(), gmail);
-        client.full_sync(Channel::new(|_| Ok(()))).await.unwrap();
+        client.full_sync(UpdateChannel::default()).await.unwrap();
 
         let labels: Vec<(String, String)> =
             sqlx::query_as("SELECT provider_msg_id, label_id FROM message_has_label ORDER BY 1, 2")

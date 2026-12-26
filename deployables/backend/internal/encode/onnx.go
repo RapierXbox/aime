@@ -6,26 +6,33 @@ package encode
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 
-	"github.com/sugarme/tokenizer"
-	"github.com/sugarme/tokenizer/pretrained"
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-// layout under MODEL_DIR: embed/ and rerank/, each with tokenizer.json and the graph as
-// model.onnx (optimum export) or onnx/model.onnx (huggingface hub layout, eg Xenova/*)
+// layout under MODEL_DIR: embed/ and optional rerank/, each with tokenizer.json and the graph as
+// model.onnx (optimum export) or onnx/model.onnx (huggingface hub layout)
 const (
 	onnxEmbedDir  = "embed"
 	onnxRerankDir = "rerank"
 	onnxMaxSeq    = 512
+
+	onnxBatchTokens = 4096 // per model run with padding, 8 full rows
+
+	// part of the embed model name: raise it when the same text turns into other tokens, the vectors do
+	// not fit to the stored ones then and clients embed again
+	onnxTextRev = "-t3"
 )
 
 var onnxModelFiles = []string{"model.onnx", filepath.Join("onnx", "model.onnx")}
@@ -59,19 +66,20 @@ func initRuntime(lib string) error {
 // one tokenizer + session pair; inputs are the graph names in graph order
 type onnxModel struct {
 	name    string
-	tk      *tokenizer.Tokenizer
+	tk      *tokenizer
 	session *ort.DynamicAdvancedSession
 	inputs  []string
 	outDims ort.Shape
-	padID   int64
-	mu      sync.Mutex // ort sessions are thread safe, but parallel runs only fight over the same cores
+	// ort sessions are thread safe, but parallel runs only fight over the same cores.
+	// taken per batch, so a small request does not wait for all of a big one
+	turn chan struct{}
 }
 
 type onnx struct {
 	info    Info
 	pooling string
 	embed   *onnxModel
-	rerank  *onnxModel
+	rerank  *onnxModel // nil without model files for it
 }
 
 func openONNX(cfg Config) (Encoder, error) {
@@ -89,52 +97,58 @@ func openONNX(cfg Config) (Encoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer opts.Destroy()
-	_ = opts.SetIntraOpNumThreads(runtime.NumCPU())
+	defer func() { _ = opts.Destroy() }()
+	_ = opts.SetIntraOpNumThreads(runtime.GOMAXPROCS(0)) // knows the cpu limit of the container, NumCPU does not
 	_ = opts.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableAll)
 
 	embed, err := openModel(filepath.Join(cfg.ModelDir, onnxEmbedDir), opts)
 	if err != nil {
 		return nil, fmt.Errorf("onnx backend: embed: %w", err)
 	}
-	rerank, err := openModel(filepath.Join(cfg.ModelDir, onnxRerankDir), opts)
-	if err != nil {
-		embed.close()
-		return nil, fmt.Errorf("onnx backend: rerank: %w", err)
-	}
-
-	e := &onnx{pooling: cfg.Pooling, embed: embed, rerank: rerank}
+	e := &onnx{pooling: cfg.Pooling, embed: embed}
 	dim := 0
 	if n := len(embed.outDims); n > 0 && embed.outDims[n-1] > 0 {
 		dim = int(embed.outDims[n-1])
 	}
-	e.info = Info{Backend: "onnx", EmbedModel: embed.name, EmbedDim: dim, RerankModel: rerank.name}
+	e.info = Info{Backend: "onnx", EmbedModel: embed.name + onnxTextRev, EmbedDim: dim}
 
 	// warm up: the first run pays for lazy allocation and catches a broken export at startup, not on a user
 	res, err := e.Embed(context.Background(), []string{"warm up"})
 	if err != nil {
-		e.Close()
+		_ = e.Close()
 		return nil, fmt.Errorf("onnx backend: warm up: %w", err)
 	}
 	if e.info.EmbedDim == 0 {
 		e.info.EmbedDim = len(res.Vectors[0])
 	}
+
+	if !hasReranker(cfg.ModelDir) {
+		return e, nil
+	}
+	if e.rerank, err = openModel(filepath.Join(cfg.ModelDir, onnxRerankDir), opts); err != nil {
+		_ = e.Close()
+		return nil, fmt.Errorf("onnx backend: rerank: %w", err)
+	}
+	e.info.RerankModel = e.rerank.name
 	if _, err := e.Rerank(context.Background(), "warm up", []string{"warm up"}); err != nil {
-		e.Close()
+		_ = e.Close()
 		return nil, fmt.Errorf("onnx backend: warm up: %w", err)
 	}
 	return e, nil
 }
 
+func hasReranker(modelDir string) bool {
+	_, err := findModelFile(filepath.Join(modelDir, onnxRerankDir))
+	return err == nil
+}
+
 func checkModelDir(modelDir string) error {
-	for _, sub := range []string{onnxEmbedDir, onnxRerankDir} {
-		dir := filepath.Join(modelDir, sub)
-		if _, err := findModelFile(dir); err != nil {
-			return fmt.Errorf("onnx backend: %w", err)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "tokenizer.json")); err != nil {
-			return fmt.Errorf("onnx backend: missing tokenizer.json in %s", dir)
-		}
+	dir := filepath.Join(modelDir, onnxEmbedDir)
+	if _, err := findModelFile(dir); err != nil {
+		return fmt.Errorf("onnx backend: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tokenizer.json")); err != nil {
+		return fmt.Errorf("onnx backend: missing tokenizer.json in %s", dir)
 	}
 	return nil
 }
@@ -151,26 +165,23 @@ func openModel(dir string, opts *ort.SessionOptions) (*onnxModel, error) {
 	if len(outputs) == 0 {
 		return nil, errors.New("model has no outputs")
 	}
-	m := &onnxModel{name: modelName(dir), outDims: outputs[0].Dimensions}
+	tokenizerPath := filepath.Join(dir, "tokenizer.json")
+	name, err := modelName(dir, modelPath, tokenizerPath)
+	if err != nil {
+		return nil, err
+	}
+	m := &onnxModel{name: name, outDims: outputs[0].Dimensions, turn: make(chan struct{}, 1)}
 	for _, in := range inputs {
 		switch in.Name {
-		case "input_ids", "attention_mask", "token_type_ids":
+		case "input_ids", "attention_mask":
 			m.inputs = append(m.inputs, in.Name)
 		default:
 			return nil, fmt.Errorf("unexpected model input %q", in.Name)
 		}
 	}
 
-	m.tk, err = pretrained.FromFile(filepath.Join(dir, "tokenizer.json"))
-	if err != nil {
+	if m.tk, err = loadTokenizer(tokenizerPath); err != nil {
 		return nil, fmt.Errorf("tokenizer: %w", err)
-	}
-	m.tk.WithTruncation(&tokenizer.TruncationParams{MaxLength: onnxMaxSeq, Strategy: tokenizer.LongestFirst})
-	for _, tok := range []string{"[PAD]", "<pad>"} { // bert vs xlm-r; padded positions are masked anyway
-		if id, ok := m.tk.TokenToId(tok); ok {
-			m.padID = int64(id)
-			break
-		}
 	}
 
 	m.session, err = ort.NewDynamicAdvancedSession(modelPath, m.inputs, []string{outputs[0].Name}, opts)
@@ -180,17 +191,31 @@ func openModel(dir string, opts *ort.SessionOptions) (*onnxModel, error) {
 	return m, nil
 }
 
-// modelName reads optimum's config.json if present, else the directory name
-func modelName(dir string) string {
+// modelName is the name in optimum's config.json if there is one, else the directory, and always a hash
+// of the files. clients store the vectors and tell by the name when they come from another model
+func modelName(dir string, files ...string) (string, error) {
+	name := "onnx-" + filepath.Base(dir)
 	if raw, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
 		var cfg struct {
 			Name string `json:"_name_or_path"`
 		}
 		if json.Unmarshal(raw, &cfg) == nil && cfg.Name != "" {
-			return cfg.Name
+			name = cfg.Name
 		}
 	}
-	return "onnx-" + filepath.Base(dir)
+	h := sha256.New()
+	for _, path := range files {
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		_, err = io.Copy(h, f)
+		_ = f.Close()
+		if err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("%s-%x", name, h.Sum(nil)[:4]), nil
 }
 
 func (m *onnxModel) close() {
@@ -199,43 +224,79 @@ func (m *onnxModel) close() {
 	}
 }
 
+// --- rows ---
+
+// row is one model input with its special tokens
+type row []int64
+
+func (f frame) single(a []int64) row {
+	return slices.Concat(f.pre, a[:min(len(a), onnxMaxSeq-len(f.pre)-len(f.end))], f.end)
+}
+
+func (f frame) pair(a, b []int64) row {
+	na, nb := truncatePair(len(a), len(b), onnxMaxSeq-len(f.pre)-len(f.mid)-len(f.pairEnd))
+	return slices.Concat(f.pre, a[:na], f.mid, b[:nb], f.pairEnd)
+}
+
 // --- batching ---
 
 type batch struct {
-	ids, mask, types []int64 // flat, row major, padded to seq
-	rows, seq        int
-	tokens           int // sum of attention_mask
+	ids, mask []int64 // flat, row major, padded to seq
+	rows, seq int
+	tokens    int // sum of mask
 }
 
-func buildBatch(encs []*tokenizer.Encoding, padID int64) batch {
-	seq := 0
-	for _, e := range encs {
-		seq = max(seq, len(e.Ids))
+func (m *onnxModel) buildBatch(rows []row, pick []int) batch {
+	b := batch{rows: len(pick)}
+	for _, r := range pick {
+		b.seq = max(b.seq, len(rows[r]))
 	}
-	b := batch{rows: len(encs), seq: seq}
-	n := b.rows * seq
-	b.ids, b.mask, b.types = make([]int64, n), make([]int64, n), make([]int64, n)
-	for r, e := range encs {
-		off := r * seq
-		for i := range e.Ids {
-			b.ids[off+i] = int64(e.Ids[i])
-			b.mask[off+i] = int64(e.AttentionMask[i])
-			b.types[off+i] = int64(e.TypeIds[i])
-			b.tokens += e.AttentionMask[i]
+	b.ids, b.mask = make([]int64, b.rows*b.seq), make([]int64, b.rows*b.seq)
+	for i, r := range pick {
+		off := i * b.seq
+		for t := range b.seq {
+			if t < len(rows[r]) {
+				b.ids[off+t], b.mask[off+t] = rows[r][t], 1
+			} else {
+				b.ids[off+t] = m.tk.pad
+			}
 		}
-		for i := len(e.Ids); i < seq; i++ {
-			b.ids[off+i] = padID
-		}
+		b.tokens += len(rows[r])
 	}
 	return b
 }
 
-// run tokenises nothing itself; it takes encodings, runs the graph and returns the
-// output tensor, which the caller must Destroy
-func (m *onnxModel) run(ctx context.Context, encs []*tokenizer.Encoding) (*ort.Tensor[float32], batch, error) {
-	b := buildBatch(encs, m.padID)
-	if err := ctx.Err(); err != nil {
-		return nil, b, err
+// forEachBatch runs all rows in small batches and hands out every output tensor with the rows in it.
+// returns the tokens processed so far, also on error
+func (m *onnxModel) forEachBatch(ctx context.Context, rows []row, fn func(pick []int, b batch, out *ort.Tensor[float32]) error) (int, error) {
+	lens := make([]int, len(rows))
+	for i, r := range rows {
+		lens[i] = len(r)
+	}
+	tokens := 0
+	for _, pick := range planBatches(lens, onnxBatchTokens) {
+		b := m.buildBatch(rows, pick)
+		out, err := m.run(ctx, b)
+		if err != nil {
+			return tokens, err
+		}
+		tokens += b.tokens
+		err = fn(pick, b, out)
+		_ = out.Destroy()
+		if err != nil {
+			return tokens, err
+		}
+	}
+	return tokens, nil
+}
+
+// run returns the output tensor, which the caller must Destroy. a cancelled ctx stops the model
+func (m *onnxModel) run(ctx context.Context, b batch) (*ort.Tensor[float32], error) {
+	select {
+	case m.turn <- struct{}{}:
+		defer func() { <-m.turn }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 
 	shape := ort.NewShape(int64(b.rows), int64(b.seq))
@@ -246,108 +307,113 @@ func (m *onnxModel) run(ctx context.Context, encs []*tokenizer.Encoding) (*ort.T
 		}
 	}()
 	for _, name := range m.inputs {
-		var data []int64
-		switch name {
-		case "input_ids":
-			data = b.ids
-		case "attention_mask":
+		data := b.ids
+		if name == "attention_mask" {
 			data = b.mask
-		case "token_type_ids":
-			data = b.types
 		}
 		t, err := ort.NewTensor(shape, data)
 		if err != nil {
-			return nil, b, err
+			return nil, err
 		}
 		values = append(values, t)
 	}
 
-	outputs := []ort.Value{nil} // nil: ort allocates, we own it
-	m.mu.Lock()
-	err := m.session.Run(values, outputs)
-	m.mu.Unlock()
+	opts, err := ort.NewRunOptions()
 	if err != nil {
-		return nil, b, err
+		return nil, err
+	}
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = opts.Terminate()
+		close(stopped)
+	})
+	outputs := []ort.Value{nil} // nil: ort allocates, we own it
+	err = m.session.RunWithOptions(values, outputs, opts)
+	if !stop() {
+		<-stopped // still using opts
+	}
+	_ = opts.Destroy()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
 	}
 	out, ok := outputs[0].(*ort.Tensor[float32])
 	if !ok {
 		_ = outputs[0].Destroy()
-		return nil, b, fmt.Errorf("unexpected output type %T", outputs[0])
+		return nil, fmt.Errorf("unexpected output type %T", outputs[0])
 	}
-	return out, b, nil
+	return out, nil
 }
 
 // --- Encoder ---
 
 func (e *onnx) Embed(ctx context.Context, texts []string) (EmbedResult, error) {
-	encs := make([]*tokenizer.Encoding, len(texts))
+	rows := make([]row, len(texts))
 	for i, t := range texts {
-		enc, err := e.embed.tk.EncodeSingle(t, true)
-		if err != nil {
-			return EmbedResult{}, err
-		}
-		encs[i] = enc
+		rows[i] = e.embed.tk.frame.single(e.embed.tk.tokenize(t, onnxMaxSeq))
 	}
-	out, b, err := e.embed.run(ctx, encs)
-	if err != nil {
-		return EmbedResult{}, err
-	}
-	defer out.Destroy()
 
-	shape := out.GetShape() // [rows, seq, dim]
-	if len(shape) != 3 {
-		return EmbedResult{}, fmt.Errorf("embed output has shape %v, want [batch, seq, dim]", shape)
-	}
-	dim := int(shape[2])
-	data := out.GetData()
-
-	res := EmbedResult{Vectors: make([][]float32, b.rows), Usage: Usage{InputTokens: b.tokens}}
-	for r := 0; r < b.rows; r++ {
-		v := make([]float32, dim)
-		row := data[r*b.seq*dim : (r+1)*b.seq*dim]
-		if e.pooling == "cls" {
-			copy(v, row[:dim]) // token 0
-		} else {
-			meanPool(v, row, b.mask[r*b.seq:(r+1)*b.seq], dim)
+	res := EmbedResult{Vectors: make([][]float32, len(rows))}
+	var err error
+	res.Usage.InputTokens, err = e.embed.forEachBatch(ctx, rows, func(pick []int, b batch, out *ort.Tensor[float32]) error {
+		shape := out.GetShape() // [rows, seq, dim]
+		if len(shape) != 3 {
+			return fmt.Errorf("embed output has shape %v, want [batch, seq, dim]", shape)
 		}
-		l2normalize(v)
-		res.Vectors[r] = v
-	}
-	return res, nil
+		dim := int(shape[2])
+		data := out.GetData()
+		for i, r := range pick {
+			v := make([]float32, dim)
+			hidden := data[i*b.seq*dim : (i+1)*b.seq*dim]
+			if e.pooling == "cls" {
+				copy(v, hidden[:dim]) // token 0
+			} else {
+				meanPool(v, hidden, b.mask[i*b.seq:(i+1)*b.seq], dim)
+			}
+			l2normalize(v)
+			res.Vectors[r] = v
+		}
+		return nil
+	})
+	return res, err
 }
 
 func (e *onnx) Rerank(ctx context.Context, query string, docs []string) (RerankResult, error) {
-	encs := make([]*tokenizer.Encoding, len(docs))
+	if e.rerank == nil {
+		return RerankResult{}, fmt.Errorf("%w: no rerank model", ErrNotImplemented)
+	}
+	tk := e.rerank.tk
+	q := tk.tokenize(query, onnxMaxSeq)
+	rows := make([]row, len(docs))
 	for i, d := range docs {
-		enc, err := e.rerank.tk.EncodePair(query, d, true)
-		if err != nil {
-			return RerankResult{}, err
-		}
-		encs[i] = enc
+		rows[i] = tk.frame.pair(q, tk.tokenize(d, onnxMaxSeq))
 	}
-	out, b, err := e.rerank.run(ctx, encs)
-	if err != nil {
-		return RerankResult{}, err
-	}
-	defer out.Destroy()
 
-	data := out.GetData() // [rows, 1] or [rows]
-	if len(data) < b.rows {
-		return RerankResult{}, fmt.Errorf("rerank output has %d values for %d docs", len(data), b.rows)
-	}
-	res := RerankResult{Scores: make([]float32, b.rows), Usage: Usage{InputTokens: b.tokens}}
-	stride := len(data) / b.rows
-	for i := range res.Scores {
-		res.Scores[i] = data[i*stride] // raw logit; order is what matters, sigmoid is the clients call
-	}
-	return res, nil
+	res := RerankResult{Scores: make([]float32, len(rows))}
+	var err error
+	res.Usage.InputTokens, err = e.rerank.forEachBatch(ctx, rows, func(pick []int, b batch, out *ort.Tensor[float32]) error {
+		data := out.GetData() // [rows, 1] or [rows]
+		if len(data) < b.rows {
+			return fmt.Errorf("rerank output has %d values for %d docs", len(data), b.rows)
+		}
+		stride := len(data) / b.rows
+		for i, r := range pick {
+			res.Scores[r] = data[i*stride] // raw logit; order is what matters, sigmoid is the clients call
+		}
+		return nil
+	})
+	return res, err
 }
 
 func (e *onnx) Info() Info { return e.info }
 
 func (e *onnx) Close() error {
 	e.embed.close()
-	e.rerank.close()
+	if e.rerank != nil {
+		e.rerank.close()
+	}
 	return ort.DestroyEnvironment()
 }
 
