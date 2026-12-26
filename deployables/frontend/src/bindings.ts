@@ -35,6 +35,7 @@ export const commands = {
 	/**  return a list of message stubs */
 	listMessages: (accountId: string, mailbox: MailBox, pageIndex: number) => typedError<ListMessages, AppError>(__TAURI_INVOKE("list_messages", { accountId, mailbox, pageIndex })),
 	getMessage: (accountId: string, providerMsgId: string) => typedError<Message, AppError>(__TAURI_INVOKE("get_message", { accountId, providerMsgId })),
+	setMessageRead: (accountId: string, providerMsgId: string, read: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_message_read", { accountId, providerMsgId, read })),
 	createDraft: (accountId: string, mode: ComposeMode, sourceMessageId: string | null) => typedError<Draft, AppError>(__TAURI_INVOKE("create_draft", { accountId, mode, sourceMessageId })),
 	listDrafts: (accountId: string) => typedError<Draft[], AppError>(__TAURI_INVOKE("list_drafts", { accountId })),
 	getDraft: (draftId: string) => typedError<Draft, AppError>(__TAURI_INVOKE("get_draft", { draftId })),

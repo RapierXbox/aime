@@ -409,6 +409,22 @@ impl GmailRepo {
         .await?)
     }
 
+    pub async fn set_unread(&self, msg_id: &str, unread: bool) -> Result<(), AppError> {
+        let sql = if unread {
+            "INSERT INTO message_has_label (account_id, provider_msg_id, label_id)
+             VALUES (?, ?, 'UNREAD') ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM message_has_label
+             WHERE account_id = ? AND provider_msg_id = ? AND label_id = 'UNREAD'"
+        };
+        sqlx::query(sql)
+            .bind(self.account_id)
+            .bind(msg_id)
+            .execute(&self.db_pool)
+            .await?;
+        Ok(())
+    }
+
     /// Make `members` the only cached messages carrying `label`.
     /// Skeletons are left out: their labels arrive with the message itself, and a labelled
     /// skeleton would show up as an empty row in the mailbox.

@@ -379,3 +379,35 @@ mod tests {
         assert_eq!(shown, [("a@x.de", false), ("b@x.de", true)]);
     }
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_message_read(
+    account_id: String,
+    provider_msg_id: String,
+    read: bool,
+    email_mng: State<'_, EmailManager>,
+    app: AppHandle,
+) -> Result<(), AppError> {
+    let id = account_id
+        .parse::<i64>()
+        .map_err(|_| crate::AppError::ParseAccountID)?;
+
+    let client: Arc<gmail::GmailClient> = email_mng
+        .inner()
+        .get_client(id)
+        .await
+        .ok_or(AppError::AccountNotFound)?;
+
+    client.set_read(&provider_msg_id, read).await?;
+    emit_invalidations(
+        &app,
+        vec![
+            InvalidateEvent::ListMessages {
+                account_id: account_id.clone(),
+            },
+            InvalidateEvent::GetMessage { account_id },
+        ],
+    );
+    Ok(())
+}

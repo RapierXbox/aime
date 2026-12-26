@@ -1,7 +1,8 @@
 import { commands, type Message } from "@/bindings";
 import { qk } from "@/lib/queryKeys";
 import { useQuery } from "@tanstack/react-query";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { markReadAfterDelay } from "@/lib/readState";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { emailError } from "@/lib/drafts";
 import { Button } from "@/components/ui/button";
@@ -238,6 +239,13 @@ export const MessageView: React.FC<{ accountId: string; message: Message }> =
     });
 
     const body = q.data ? pickBody(q.data.contents) : null;
+
+    // `message` is the list row as clicked, not the refetched one, so marking the
+    // open message unread doesn't restart the timer. Clicking the row again does.
+    useEffect(() => {
+      if (msgId === null || !message.label_ids.includes("UNREAD")) return;
+      return markReadAfterDelay(accountId, msgId);
+    }, [accountId, msgId, message]);
 
     return (
       <div className="min-w-0 h-full flex flex-col">

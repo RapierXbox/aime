@@ -63,6 +63,7 @@ fn command_builder() -> Builder<tauri::Wry> {
             email::email_sync,
             email::list_messages,
             email::get_message,
+            email::set_message_read,
             email::drafts::create_draft,
             email::drafts::list_drafts,
             email::drafts::get_draft,

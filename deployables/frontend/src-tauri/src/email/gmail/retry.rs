@@ -18,7 +18,9 @@ fn cost(method: &str) -> u32 {
     match method {
         "gmail.users.getProfile" | "gmail.users.labels.list" => 1,
         "gmail.users.history.list" => 2,
-        "gmail.users.messages.list" | "gmail.users.drafts.list" => 5,
+        "gmail.users.messages.list" | "gmail.users.messages.modify" | "gmail.users.drafts.list" => {
+            5
+        }
         "gmail.users.drafts.create" | "gmail.users.drafts.delete" => 10,
         "gmail.users.drafts.update" => 15,
         "gmail.users.messages.get" | "gmail.users.drafts.get" => 60,

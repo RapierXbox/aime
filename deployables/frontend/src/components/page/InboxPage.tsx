@@ -12,9 +12,14 @@ import {
   sentDate,
 } from "@/lib/mailFormat";
 import { useNavigationStore } from "@/lib/NavigationStore";
-import { accountSyncState, useSyncStore } from "@/lib/SyncStore";
+import {
+  accountSyncState,
+  syncErrorMessage,
+  useSyncStore,
+} from "@/lib/SyncStore";
+import { setRead } from "@/lib/readState";
 import { useRefreshWhileSyncing } from "@/lib/useRefreshWhileSyncing";
-import { Progress as ProgressBar } from "radix-ui";
+import { ContextMenu, Progress as ProgressBar } from "radix-ui";
 
 
 const InboxPage: React.FC<{
@@ -71,6 +76,8 @@ const InboxPage: React.FC<{
   const messages = q.data?.pages.flatMap((page) => page.messages) ?? [];
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    // the context menu handles its own arrow keys, they bubble here through its portal
+    if (e.defaultPrevented) return;
     if (!step || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     const at = messages.findIndex((m) => m.provider_msg_id === selectedId);
@@ -86,9 +93,20 @@ const InboxPage: React.FC<{
       ?.scrollIntoView?.({ block: "nearest" });
   }, [selectedId]);
 
+  const [error, setError] = React.useState<string | null>(null);
+  const changeRead = (msgId: string, read: boolean) => {
+    setError(null);
+    setRead(accountId, msgId, read).catch((e) => setError(syncErrorMessage(e)));
+  };
+
   return (
     <div ref={list} tabIndex={0} role="group" aria-label="Messages, use arrow up and down to open" onKeyDown={onKeyDown} className="w-[20rem] flex flex-col min-h-0 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
       <SyncProgress accountId={accountId} />
+      {error && (
+        <p role="alert" className="shrink-0 px-2 pt-2 text-xs text-destructive">
+          {error}
+        </p>
+      )}
       <div className="flex-1 pt-2 divide-y divide-accent [overflow-y:overlay]">
         {q.data?.pages?.map((group, i) => (
           <React.Fragment key={i}>
@@ -98,6 +116,7 @@ const InboxPage: React.FC<{
                 message={msg}
                 active={msg.provider_msg_id === selectedId}
                 onSelect={() => void selectEmail(accountId, msg).catch(() => {})}
+                onSetRead={(read) => changeRead(msg.provider_msg_id!, read)}
               />
             ))}
           </React.Fragment>
@@ -169,40 +188,56 @@ const EmailPreview: React.FC<{
   message: Message;
   active: boolean;
   onSelect: () => void;
-}> = ({ message, active, onSelect }) => {
+  onSetRead: (read: boolean) => void;
+}> = ({ message, active, onSelect, onSetRead }) => {
+  const unread = message.label_ids.includes("UNREAD");
   const parsed = sentDate(message.date_header, message.internal_date);
 
   // ponytail: fixed 72px row, h-18 (py-1 8 + text-sm 20 + text-xs 16 + 2x text-xxs 28).
   // Keep in sync with the type scale; lets a virtualizer use a plain estimateSize.
   return (
-    <div
-      className={cn("px-2 py-1 h-18 overflow-hidden cursor-pointer", {
-        "bg-sidebar-accent": active,
-      })}
-      onClick={onSelect}
-    >
-      <div className="flex items-center">
-        {message.label_ids.includes("UNREAD") && (
-          <span
-            className="size-2 shrink-0 rounded-full bg-primary mr-2"
-            title="Unread"
-          >
-            <span className="sr-only">Unread</span>
-          </span>
-        )}
-        <p className="min-w-0 font-semibold text-sm line-clamp-1 select-none">
-          {displayName(message.from_addr ?? "")}
-        </p>
-        <p className="shrink-0 text-xs ml-auto text-muted-foreground select-none">
-          {parsed ? formatDateHeader(parsed) : ""}
-        </p>
-      </div>
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>
+        <div
+          className={cn("px-2 py-1 h-18 overflow-hidden cursor-pointer", {
+            "bg-sidebar-accent": active,
+          })}
+          onClick={onSelect}
+        >
+          <div className="flex items-center">
+            {unread && (
+              <span
+                className="size-2 shrink-0 rounded-full bg-primary mr-2"
+                title="Unread"
+              >
+                <span className="sr-only">Unread</span>
+              </span>
+            )}
+            <p className="min-w-0 font-semibold text-sm line-clamp-1 select-none">
+              {displayName(message.from_addr ?? "")}
+            </p>
+            <p className="shrink-0 text-xs ml-auto text-muted-foreground select-none">
+              {parsed ? formatDateHeader(parsed) : ""}
+            </p>
+          </div>
 
-      <p className="text-xs line-clamp-1 select-none">{cleanSubject(message.subject ?? "")}</p>
-      <p className="text-xxs line-clamp-2 text-muted-foreground select-none">
-        {decodeSnippet(message.snippet ?? "")}
-      </p>
-    </div>
+          <p className="text-xs line-clamp-1 select-none">{cleanSubject(message.subject ?? "")}</p>
+          <p className="text-xxs line-clamp-2 text-muted-foreground select-none">
+            {decodeSnippet(message.snippet ?? "")}
+          </p>
+        </div>
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className="z-50 min-w-40 border border-border bg-popover py-1 text-sm text-popover-foreground">
+          <ContextMenu.Item
+            className="cursor-pointer select-none px-3 py-1 outline-none data-highlighted:bg-accent"
+            onSelect={() => onSetRead(unread)}
+          >
+            {unread ? "Mark as read" : "Mark as unread"}
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
   );
 };
 
