@@ -55,6 +55,12 @@ func TestLLMSettings(t *testing.T) {
 	if err != nil || !on.Backends["claude"].UserProfiles {
 		t.Errorf("no user profiles: %v", err)
 	}
+	for value, no := range map[string]bool{"true": false, "false": true} {
+		l, err := loadWith(t, goodBackends, strings.Replace(goodModels, `"model": "tiny"`, `"model": "tiny", "tools": `+value, 1), goodKeys)
+		if err != nil || l.Models["small"].NoTools != no {
+			t.Errorf("tools: %s gives %+v, %v", value, l, err)
+		}
+	}
 	if l.AccountDayCredits != 100 || l.DayCredits != 1000 || l.MonthCredits != 10_000 || l.Concurrency != 16 ||
 		l.AccountConcurrency != 2 || l.AccountPerMinute != 10 || l.MaxBodyKB != 128 || l.Timeout != 10*time.Minute {
 		t.Errorf("unexpected defaults: %+v", l)
@@ -112,6 +118,7 @@ func TestBadLLMSettingsStopTheStart(t *testing.T) {
 		"price above every cap": {claude, model(`"output_price": 1`, `"output_price": 100000000000`), goodKeys, "LLM_ACCOUNT_DAY_CREDITS"}, // 100 tokens cost 10 credits, see below
 		"no max_tokens":         {claude, model(`"max_tokens": 100, `, ""), goodKeys, "max_tokens"},
 		"more than fits":        {claude, model(`"max_tokens": 100`, `"max_tokens": 1001`), goodKeys, "max_tokens"},
+		"tools as text":         {claude, model(`"model": "m"`, `"model": "m", "tools": "no"`), goodKeys, "LLM_MODELS invalid"},
 		"bad effort":            {claude, model(`"model": "m"`, `"model": "m", "effort": "extreme"`), goodKeys, "effort"},
 		"effort without claude": {backend(`{"type": "openai", "url": "https://example.com/v1"}`), model(`"model": "m"`, `"model": "m", "effort": "low"`), "", "effort"},
 	} {

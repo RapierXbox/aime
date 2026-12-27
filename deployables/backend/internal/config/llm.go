@@ -47,6 +47,7 @@ type LLMModel struct {
 	Backend string
 	ID      string // what the backend calls it
 	Effort  string // anthropic only, empty = what the model does by default
+	NoTools bool   // it cannot call tools
 
 	ContextTokens int64
 	MaxTokens     int64 // longest answer, thinking included
@@ -56,6 +57,7 @@ type LLMModel struct {
 }
 
 // as they are written in LLM_BACKENDS and LLM_MODELS. pointers, a price that was forgotten must not mean free
+// and tools are on without a word about them
 type (
 	llmBackendSetting struct {
 		Type     string `json:"type"`
@@ -68,6 +70,7 @@ type (
 		Backend         string `json:"backend"`
 		Model           string `json:"model"`
 		Effort          string `json:"effort"`
+		Tools           *bool  `json:"tools"`
 		ContextTokens   int64  `json:"context_tokens"`
 		MaxTokens       int64  `json:"max_tokens"`
 		InputPrice      *int64 `json:"input_price"`
@@ -224,7 +227,7 @@ func (b llmBackendSetting) check(name, key string) (LLMBackend, error) {
 }
 
 func (m llmModelSetting) check(name string, backend LLMBackend) (LLMModel, error) {
-	out := LLMModel{Backend: m.Backend, ID: m.Model, Effort: m.Effort, ContextTokens: m.ContextTokens, MaxTokens: m.MaxTokens}
+	out := LLMModel{Backend: m.Backend, ID: m.Model, Effort: m.Effort, NoTools: m.Tools != nil && !*m.Tools, ContextTokens: m.ContextTokens, MaxTokens: m.MaxTokens}
 	if !llmName.MatchString(name) {
 		return out, errors.New("is not a good name (lower case letters, digits, . _ -)")
 	}

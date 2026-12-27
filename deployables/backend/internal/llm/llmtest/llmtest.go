@@ -25,13 +25,18 @@ const (
 )
 
 type Answer struct {
-	Status     int // not 0 = this error and no answer
+	Status     int    // not 0 = this error and no answer
+	Reason     string // of the error (anthropic)
 	RetryAfter string
 
-	Thinking bool // before the text
-	Text     []string
-	Wait     <-chan struct{} // before the text
-	Then     string
+	Thinking  bool     // before the text
+	Reasoning []string // the same, but with a text that is visible
+	Redacted  string   // anthropic only, after the thinking
+	Text      []string
+	Calls     []ToolCall      // after the text
+	Wait      <-chan struct{} // before the text
+	Then      string
+	Raw       string // instead of all this, for a server with a style of its own
 
 	Stop     string // in the words of the format, empty = finished
 	Category string // of a refusal (anthropic)
@@ -39,6 +44,14 @@ type Answer struct {
 	Input, Output, CacheRead, CacheWrite int64 // Input without the cached ones
 	NoUsage                              bool
 }
+
+// ToolCall is one the model makes. Input is sent as it is and does not have to be json
+type ToolCall struct {
+	ID, Name, Input string
+}
+
+// Signature is the one of all thinking (anthropic)
+const Signature = "EqQBCgIYAhIM"
 
 type Call struct {
 	Path   string
@@ -176,7 +189,7 @@ var anthropicErrors = map[int]string{
 
 func writeAnthropic(s *stream, call Call, a Answer) {
 	problem := func(kind string) obj {
-		return obj{"type": "error", "error": obj{"type": kind, "message": Secret + ": " + call.Raw}, "request_id": "req_test"}
+		return obj{"type": "error", "error": obj{"type": kind, "message": Secret + ": " + a.Reason + call.Raw}, "request_id": "req_test"}
 	}
 	if a.Status != 0 {
 		s.fail(a, problem(anthropicErrors[a.Status]))
@@ -184,6 +197,10 @@ func writeAnthropic(s *stream, call Call, a Answer) {
 	}
 	s.w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	s.w.Header().Set("Request-Id", "req_test")
+	if a.Raw != "" {
+		s.send(a.Raw)
+		return
+	}
 	usage := obj{"input_tokens": a.Input, "cache_creation_input_tokens": a.CacheWrite, "cache_read_input_tokens": a.CacheRead, "output_tokens": 1}
 	if a.NoUsage {
 		usage = obj{}
@@ -193,31 +210,49 @@ func writeAnthropic(s *stream, call Call, a Answer) {
 		"stop_reason": nil, "stop_sequence": nil, "usage": usage,
 	}})
 	s.event("ping", obj{"type": "ping"})
-	index := 0
-	if a.Thinking {
-		s.event("content_block_start", obj{"type": "content_block_start", "index": index, "content_block": obj{"type": "thinking", "thinking": "", "signature": ""}})
-		s.event("content_block_delta", obj{"type": "content_block_delta", "index": index, "delta": obj{"type": "signature_delta", "signature": "EqQBCgIYAhIM"}})
-		s.event("content_block_stop", obj{"type": "content_block_stop", "index": index})
-		index++
+	index, open := 0, false
+	stop := func() {
+		if open {
+			s.event("content_block_stop", obj{"type": "content_block_stop", "index": index})
+			index, open = index+1, false
+		}
 	}
+	block := func(content obj, deltas ...obj) {
+		stop() // the one before
+		open = true
+		s.event("content_block_start", obj{"type": "content_block_start", "index": index, "content_block": content})
+		for _, delta := range deltas {
+			s.event("content_block_delta", obj{"type": "content_block_delta", "index": index, "delta": delta})
+		}
+	}
+	if a.Thinking || a.Reasoning != nil {
+		deltas := deltasOf("thinking_delta", "thinking", a.Reasoning)
+		block(obj{"type": "thinking", "thinking": "", "signature": ""}, append(deltas, obj{"type": "signature_delta", "signature": Signature})...)
+	}
+	if a.Redacted != "" {
+		block(obj{"type": "redacted_thinking", "data": a.Redacted})
+	}
+	stop()
 	s.wait(a.Wait)
 	if len(a.Text) > 0 {
-		s.event("content_block_start", obj{"type": "content_block_start", "index": index, "content_block": obj{"type": "text", "text": ""}})
-		for _, text := range a.Text {
-			s.event("content_block_delta", obj{"type": "content_block_delta", "index": index, "delta": obj{"type": "text_delta", "text": text}})
-		}
+		block(obj{"type": "text", "text": ""}, deltasOf("text_delta", "text", a.Text)...)
+	}
+	for _, c := range a.Calls {
+		content := obj{"type": "tool_use", "id": c.ID, "name": c.Name, "input": obj{}, "caller": obj{"type": "direct"}}
+		block(content, deltasOf("input_json_delta", "partial_json", append([]string{""}, parts(c.Input)...))...)
 	}
 	if s.broken(a, func() { s.event("error", problem("overloaded_error")) }) {
 		return
 	}
-	if len(a.Text) > 0 {
-		s.event("content_block_stop", obj{"type": "content_block_stop", "index": index})
+	stop()
+	reason, details := a.Stop, any(nil)
+	if reason == "" {
+		reason = "end_turn"
+		if len(a.Calls) > 0 {
+			reason = "tool_use"
+		}
 	}
-	stop, details := a.Stop, any(nil)
-	if stop == "" {
-		stop = "end_turn"
-	}
-	if stop == "refusal" {
+	if reason == "refusal" {
 		category := any(nil)
 		if a.Category != "" {
 			category = a.Category
@@ -228,8 +263,27 @@ func writeAnthropic(s *stream, call Call, a Answer) {
 	if a.NoUsage {
 		usage = obj{}
 	}
-	s.event("message_delta", obj{"type": "message_delta", "delta": obj{"stop_reason": stop, "stop_sequence": nil, "stop_details": details}, "usage": usage})
+	s.event("message_delta", obj{"type": "message_delta", "delta": obj{"stop_reason": reason, "stop_sequence": nil, "stop_details": details}, "usage": usage})
 	s.event("message_stop", obj{"type": "message_stop"})
+}
+
+// parts cuts the json of a call without looking what is in it
+func parts(text string) (out []string) {
+	for i, r := range text {
+		if i%5 == 0 || out == nil {
+			out = append(out, "")
+		}
+		out[len(out)-1] += string(r)
+	}
+	return out
+}
+
+func deltasOf(kind, field string, texts []string) []obj {
+	out := make([]obj, len(texts))
+	for i, text := range texts {
+		out[i] = obj{"type": kind, field: text}
+	}
+	return out
 }
 
 func writeOpenAI(s *stream, call Call, a Answer) {
@@ -239,6 +293,10 @@ func writeOpenAI(s *stream, call Call, a Answer) {
 		return
 	}
 	s.w.Header().Set("Content-Type", "text/event-stream")
+	if a.Raw != "" {
+		s.send(a.Raw)
+		return
+	}
 	chunk := func(delta obj, finish any) {
 		s.event("", obj{
 			"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": call.Body["model"],
@@ -250,9 +308,18 @@ func writeOpenAI(s *stream, call Call, a Answer) {
 	if a.Thinking {
 		chunk(obj{"reasoning_content": "hm"}, nil)
 	}
+	for _, text := range a.Reasoning {
+		chunk(obj{"reasoning_content": text}, nil)
+	}
 	s.wait(a.Wait)
 	for _, text := range a.Text {
 		chunk(obj{"content": text}, nil)
+	}
+	for i, c := range a.Calls {
+		chunk(obj{"tool_calls": []any{obj{"index": i, "id": c.ID, "type": "function", "function": obj{"name": c.Name, "arguments": ""}}}}, nil)
+		for _, part := range parts(c.Input) {
+			chunk(obj{"tool_calls": []any{obj{"index": i, "function": obj{"arguments": part}}}}, nil)
+		}
 	}
 	if s.broken(a, func() { s.event("", problem) }) {
 		return
@@ -260,6 +327,9 @@ func writeOpenAI(s *stream, call Call, a Answer) {
 	stop := a.Stop
 	if stop == "" {
 		stop = "stop"
+		if len(a.Calls) > 0 {
+			stop = "tool_calls"
+		}
 	}
 	chunk(obj{}, stop)
 	if !a.NoUsage {

@@ -112,12 +112,23 @@ EOF
 ```
 
 ### Language models
-the server can pass chat calls on to a language model with one key of ours, and the users pay with their credits. its off until it is set up, `/v1/chat` and `/v1/models` answer 501 then. the app does not use it yet.
-- `GET /v1/models`: names, prices, limits, and `external`: true if the text leaves our server. the app has to ask before it sends mail there
+the server can pass chat calls on to a language model with one key of ours, and the users pay with their credits. its off until it is set up, `/v1/chat` and `/v1/models` answer 501 then. in the app it is one of the places a chat can get its model from.
+- `GET /v1/models`: names, prices, limits, `tools`: true if the model can call tools, and `external`: true if the text leaves our server. the app has to ask before it sends mail there
 - `POST /v1/chat`: `{"model": "standard", "system": "...", "messages": [{"role": "user", "content": "..."}], "max_tokens": 1000, "stream": true}`. `system`, `max_tokens` and `stream` can be left out, user and assistant take turns
-- the answer has `message`, `stop_reason` (`end`, `max_tokens`, `context_full`, `refusal` or `other`) and `usage` with the cost. with `stream` it comes as server sent events: `text` for every part, then `done` with the rest or `error`. use it for everything long, without it nothing is sent until the answer is complete and a proxy may give up. after a `refusal` throw away the text that came before
+- the answer has `message`, `stop_reason` (`end`, `tool_use`, `max_tokens`, `context_full`, `refusal` or `other`) and `usage` with the cost. with `stream` it comes as server sent events: `text` for every part, then `done` with the rest or `error`. use it for everything long, without it nothing is sent until the answer is complete and a proxy may give up. after a `refusal` throw away the text that came before
 
 `model` is a name of ours, so what is behind it can change without an update of the app. questions and answers are never logged or stored.
+
+#### tools
+the app runs the tools itself, the server only passes on what they are, the calls of the model and the results. up to 64 in `"tools": [{"name": "read_mail", "description": "...", "input_schema": {json schema}}]`.
+`content` of a message can then be a list of blocks too, in the order the model wrote them:
+- `{"type": "text", "text": "..."}`
+- `{"type": "thinking", "text": "...", "signature": "..."}` and `{"type": "redacted_thinking", "data": "..."}`: from the assistant, send them back exactly as they came
+- `{"type": "tool_call", "id": "...", "name": "read_mail", "input": {}}`: from the assistant
+- `{"type": "tool_result", "id": "...", "content": "...", "is_error": false}`: from the user, before any text. every call needs exactly one in the next message
+
+a request with tools or with blocks gets more events: `thinking` (only to show it), `tool_start` when the model begins to write a call and `block` for every complete block except text. without `stream` the `content` of the answer is a list as soon as there is more than text. a request with only plain texts gets only text back.
+run the calls only if `stop_reason` is `tool_use`, with every other one the last call may be cut off. a chat with many results gets long, see `max_body_kb` and `account_per_minute` below.
 
 #### with claude
 make a key in the claude console and give it a monthly spend limit there too. put it into the vault (`ansible-vault edit inventory/group_vars/all/vault.yml` in `ansible/`):
@@ -135,6 +146,7 @@ llm:
       backend: claude
       model: claude-opus-5-6
       effort: medium # how much it thinks: low, medium, high, xhigh, max
+      # tools: false # if the model cannot call tools, a request with tools is a 400 then
       context_tokens: 1000000
       max_tokens: 8192 # longest answer, thinking included
       input_price: 400000000 # uC per million tokens
@@ -168,11 +180,11 @@ llm:
   models:
     small: {backend: own, model: any, context_tokens: 8192, max_tokens: 1024, input_price: 0, output_price: 0, cache_read_price: 0, cache_write_price: 0}
 ```
-`-c` is shared by the calls at once (`-np`), so each of the two has 8192 here. `external: false` says the server is ours, only then plain http and a price of 0 are allowed. a key is optional. several backends and models can be used at the same time.
+`-c` is shared by the calls at once (`-np`), so each of the two has 8192 here. tools need a model with a chat template for them, and vllm also `--enable-auto-tool-choice` and a `--tool-call-parser`. set `tools: false` for a model that cannot do it. `external: false` says the server is ours, only then plain http and a price of 0 are allowed. a key is optional. several backends and models can be used at the same time.
 
 #### what a call can cost
 these limits work without `aime.billing.enforce` too, because a call spends real money:
-- before the call the most it can cost is taken from the balance: every byte of the question as one token, and all of `max_tokens`. what was not used comes back afterwards. not enough credits is a 402 and nothing is sent
+- before the call the most it can cost is taken from the balance: every byte of the question as one token, for tools and their calls some more because every model writes them down differently, and all of `max_tokens`. what was not used comes back afterwards. not enough credits is a 402 and nothing is sent
 - per day (utc) an account can spend `account_day_credits: 100`, all together `day_credits: 1000` and `month_credits: 10000`. with the prices above that is 1 $, 10 $ and 100 $. if your credit is worth more, make them smaller
 - `account_concurrency: 2` calls at once and `account_per_minute: 10` per account, `concurrency: 16` for the server, `max_body_kb: 128`, `timeout: 10m`
 
