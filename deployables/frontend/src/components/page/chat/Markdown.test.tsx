@@ -152,3 +152,20 @@ it("reads a long row of spaces in no time", () => {
   numbersOf([text], mails);
   expect(performance.now() - start).toBeLessThan(500);
 });
+
+describe("numbered replies", () => {
+  it.each([true, false])(
+    "renders a standalone number as text (streaming %s)",
+    (streaming) => {
+      const reply = show("20.", streaming);
+      expect(reply.querySelector("p")?.textContent).toBe("20.");
+      expect(reply.querySelector("ol")).toBeNull();
+    },
+  );
+
+  it("allows room for the widest marker in a numbered list", () => {
+    const list = show("99. First\n100. Second").querySelector("ol");
+    expect(list?.start).toBe(99);
+    expect(list?.style.paddingInlineStart).toBe("4.5ch");
+  });
+});

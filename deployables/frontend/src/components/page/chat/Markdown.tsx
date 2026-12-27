@@ -105,7 +105,22 @@ const CELL = "border border-border px-2 py-1 align-top";
 const components: StreamdownProps["components"] = {
   p: plain("p", "text-pretty"),
   ul: plain("ul", "list-disc space-y-1 pl-5"),
-  ol: plain("ol", "list-decimal space-y-1 pl-5"),
+  ol: ({ node, start = 1, children }) => {
+    const count =
+      node?.children.filter(
+        (child) => child.type === "element" && child.tagName === "li",
+      ).length ?? 1;
+    const digits = String(Number(start) + count - 1).length;
+    return (
+      <ol
+        start={start}
+        className="list-decimal space-y-1"
+        style={{ paddingInlineStart: `${digits + 1.5}ch` }}
+      >
+        {children}
+      </ol>
+    );
+  },
   li: plain("li", "marker:text-muted-foreground has-[>input]:list-none"),
   h1: plain("h1", `${HEADING} text-base`),
   h2: plain("h2", `${HEADING} text-base`),
@@ -217,7 +232,11 @@ export default function Markdown({
   text: string;
   streaming: boolean;
 }) {
-  const shown = useMemo(() => withoutHalf(text), [text]);
+  // Markdown reads a reply like "20." as an empty ordered list.
+  const shown = useMemo(
+    () => withoutHalf(text).replace(/^\s*(\d{1,9})([.)])\s*$/, "$1\\$2"),
+    [text],
+  );
   return (
     <PlainOnError text={shown}>
       <Streamdown
