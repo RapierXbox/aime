@@ -132,17 +132,6 @@ export default function ModelGauge() {
   );
 }
 
-const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1);
-
-/** What the card says about the choice, first the big line and then the small one */
-function linesOf({ stop, isSingle, provider }: Gauge): [string, string] {
-  const effort = stop.effort && EFFORT_NAMES[stop.effort];
-  if (!isSingle) return [stop.name, effort ? `Default, ${effort}` : "Default"];
-  // the slider moves the effort then
-  if (effort) return [capitalize(effort), stop.name];
-  return [stop.name, provider ? routeOf(provider).place : "Not set up"];
-}
-
 function Card({ onClose, ...gauge }: Gauge & { onClose: () => void }) {
   const { stop, isSingle, options, index, stops, start, providers, provider } =
     gauge;
@@ -152,27 +141,28 @@ function Card({ onClose, ...gauge }: Gauge & { onClose: () => void }) {
     if (to) pickModel(to);
     setListed(false);
   };
-  const [big, small] = linesOf(gauge);
+  const effort = stop.effort && EFFORT_NAMES[stop.effort];
 
   return (
     <>
       <div className="grid grid-cols-[1.875rem_minmax(0,1fr)_1.875rem] items-center px-3 pt-3.5 pb-3">
         <span />
-        <div className="flex min-w-0 flex-col items-center">
-          <p
+        <button
+          type="button"
+          aria-expanded={listed}
+          aria-label={nameWithEffort(stop)}
+          className="flex min-w-0 cursor-pointer flex-col items-center outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          onClick={() => setListed(!listed)}
+        >
+          <span
             aria-live="polite"
             className="max-w-full truncate text-[23px] leading-tight font-medium"
             style={{ color: stop.color }}
           >
-            {big}
-          </p>
-          <button
-            type="button"
-            aria-expanded={listed}
-            className="flex h-7 max-w-full cursor-pointer items-center gap-0.5 pr-1 pl-2.5 text-sm outline-none focus-visible:underline"
-            onClick={() => setListed(!listed)}
-          >
-            <span className="truncate">{small}</span>
+            {stop.name}
+          </span>
+          <span className="flex h-7 items-center gap-0.5 text-sm">
+            {effort}
             <ChevronRight
               aria-hidden
               className={cn(
@@ -180,8 +170,8 @@ function Card({ onClose, ...gauge }: Gauge & { onClose: () => void }) {
                 listed && "rotate-90",
               )}
             />
-          </button>
-        </div>
+          </span>
+        </button>
         {start && !sameStop(start, stop) && (
           <Button
             variant="ghost"
@@ -195,33 +185,43 @@ function Card({ onClose, ...gauge }: Gauge & { onClose: () => void }) {
           </Button>
         )}
       </div>
-      {listed ? (
-        <div className="border-t border-border">
-          <ModelMenu
-            providers={providers}
-            stops={stops}
-            current={isSingle ? stop : null}
-            className="max-h-72"
-            onPick={(provider, model) => pick(stopOf(provider, model))}
-          >
-            {stops.length > 0 && (
-              <MenuRow
-                chosen={!isSingle}
-                onClick={() => pick(isSingle ? start : stop)}
-              >
-                <span>
-                  <span className="block font-medium">Default</span>
-                  <span className="block text-xs text-muted-foreground">
-                    Your own stops from the settings
-                  </span>
-                </span>
-              </MenuRow>
+      <div
+        className={cn(
+          "grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none",
+          listed ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+        )}
+      >
+        <div className="col-start-1 row-start-1 min-h-0 overflow-hidden">
+          <div className="h-[clamp(6rem,var(--radix-popover-content-available-height)-10rem,20rem)]">
+            {listed && (
+              <div className="h-full border-t border-border motion-safe:animate-in motion-safe:fade-in">
+                <ModelMenu
+                  providers={providers}
+                  stops={stops}
+                  current={isSingle ? stop : null}
+                  onPick={(provider, model) => pick(stopOf(provider, model))}
+                >
+                  {stops.length > 0 && (
+                    <MenuRow
+                      chosen={!isSingle}
+                      onClick={() => pick(isSingle ? start : stop)}
+                    >
+                      <span>Your stops from settings</span>
+                    </MenuRow>
+                  )}
+                </ModelMenu>
+              </div>
             )}
-          </ModelMenu>
+          </div>
         </div>
-      ) : (
-        options.length > 1 && (
-          <div className="px-4 pb-4">
+        {options.length > 1 && (
+          <div
+            inert={listed}
+            className={cn(
+              "col-start-1 row-start-1 self-start px-4 pb-4",
+              listed && "invisible",
+            )}
+          >
             <PillSlider
               label={isSingle ? "Effort" : "Stop"}
               stops={options.map((it) => ({
@@ -237,8 +237,8 @@ function Card({ onClose, ...gauge }: Gauge & { onClose: () => void }) {
               onChange={(to) => pickModel(options[to])}
             />
           </div>
-        )
-      )}
+        )}
+      </div>
       <div className="flex items-center gap-2.5 border-t border-border py-1 pr-1.5 pl-4 text-xs text-muted-foreground">
         <p className="min-w-0 flex-1">
           {provider

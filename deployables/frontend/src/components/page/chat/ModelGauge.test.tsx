@@ -1,6 +1,6 @@
 import { Activity } from "react";
 import { expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands, type Model, type ModelStop } from "@/bindings";
 import { useNavigationStore } from "@/lib/NavigationStore";
@@ -45,7 +45,10 @@ function Page() {
 
 it("moves over the default stops, or over the efforts of one model", async () => {
   vi.mocked(commands.aiSettings).mockResolvedValue(
-    ok({ stops: [stop("Haiku"), stop("Opus")], start: 0 }),
+    ok({
+      stops: [stop("Haiku"), { ...stop("Opus"), effort: "High" as const }],
+      start: 0,
+    }),
   );
   vi.mocked(commands.aiProviders).mockResolvedValue(
     ok([
@@ -74,9 +77,12 @@ it("moves over the default stops, or over the efforts of one model", async () =>
 
   fireEvent.click(await screen.findByRole("button", { name: "Model: Haiku" }));
   fireEvent.change(slider("Stop"), { target: { value: "1" } });
-  expect(slider("Stop").getAttribute("aria-valuetext")).toBe("Opus");
+  expect(slider("Stop").getAttribute("aria-valuetext")).toBe("Opus, high");
 
-  fireEvent.click(button("Default"));
+  const picker = button("Opus, high");
+  expect(screen.queryByText(/Default/)).toBeNull();
+  fireEvent.click(within(picker).getByText("Opus"));
+  expect(picker.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(await screen.findByRole("button", { name: "Sonnet" }));
   expect(screen.queryByText("Talker")).toBeNull();
   expect(slider("Effort").getAttribute("aria-valuetext")).toBe(
@@ -84,6 +90,12 @@ it("moves over the default stops, or over the efforts of one model", async () =>
   );
   fireEvent.change(slider("Effort"), { target: { value: "2" } });
   expect(button("Model: Sonnet, high")).toBeTruthy();
+
+  const single = button("Sonnet, high");
+  expect(single.firstElementChild?.textContent).toBe("Sonnet");
+  fireEvent.click(within(single).getByText("high"));
+  expect(single.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(single);
 
   fireEvent.click(button("Back to the default"));
   expect(slider("Stop").getAttribute("aria-valuetext")).toBe("Haiku");

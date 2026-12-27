@@ -70,9 +70,9 @@ export default function ModelMenu({
   });
 
   return (
-    <div>
+    <div className="flex h-full flex-col">
       {groups.flatMap((it) => it.usable).length > MANY && (
-        <InputGroup className="rounded-none border-0 border-b border-border">
+        <InputGroup className="shrink-0 rounded-none border-0 border-b border-border">
           <InputGroupInput
             type="search"
             aria-label="Search models and providers"
