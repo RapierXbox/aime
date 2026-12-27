@@ -17,4 +17,7 @@ export const qk = {
   aimeSearch: (query: string) => ["aime", "search", query] as const,
   searchIndex: ["searchIndex"] as const,
   backup: ["backup"] as const,
+  aiProviders: ["ai", "providers"] as const,
+  aiSettings: ["ai", "settings"] as const,
+  aiModels: (provider: string) => ["ai", "models", provider] as const,
 } as const;

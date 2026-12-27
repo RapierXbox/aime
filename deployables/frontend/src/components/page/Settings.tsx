@@ -2,11 +2,13 @@ import AccountSection from "./settings/AccountSection";
 import ApplicationSection from "./settings/ApplicationSection";
 import BackupSection from "./settings/BackupSection";
 import DevicesSection from "./settings/DevicesSection";
+import ModelsSection from "./settings/ModelsSection";
 import SearchSection from "./settings/SearchSection";
 import SecuritySection from "./settings/SecuritySection";
 import { Separator } from "../ui/separator";
 import {
   DatabaseBackup,
+  Gauge,
   KeyRound,
   LaptopMinimal,
   MonitorSmartphone,
@@ -22,6 +24,7 @@ export type SettingsSection =
   | "application"
   | "backup"
   | "devices"
+  | "models"
   | "search"
   | "security";
 
@@ -78,6 +81,7 @@ const SECTIONS: {
     component: ApplicationSection,
     icon: LaptopMinimal,
   },
+  { name: "Models", id: "models", component: ModelsSection, icon: Gauge },
   { name: "Account", id: "account", component: AccountSection, icon: User },
   {
     name: "Devices",
