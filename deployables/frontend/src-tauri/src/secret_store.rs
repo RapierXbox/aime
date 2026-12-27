@@ -31,6 +31,11 @@ pub fn fmt_aime_backup_keyring_user(api_url: &str) -> String {
     format!("aime:backup:{}", api_url.trim_end_matches('/'))
 }
 
+/// The keyring key for storing the api key or login of a model provider
+pub fn fmt_ai_provider_keyring_user(provider: &str) -> String {
+    format!("ai:provider:{provider}")
+}
+
 #[cfg(not(debug_assertions))]
 /// Use one of the functions in this module to format the email address to the appropriate keyring key
 pub fn set_password(

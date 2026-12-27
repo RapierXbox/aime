@@ -64,6 +64,8 @@ pub enum JobStatus {
 pub enum JobKind {
     Sync,
     Backfill,
+    /// a model works on a chat
+    Agent,
 }
 
 #[derive(specta::Type, Debug, Clone, Serialize, tauri_specta::Event)]
@@ -117,6 +119,14 @@ impl Jobs {
             jobs: self.clone(),
             job: None,
             account_id: Some(account_id),
+        }
+    }
+
+    /// For work that does not belong to one account
+    pub fn for_app(&self) -> UpdateChannel {
+        UpdateChannel {
+            jobs: self.clone(),
+            ..Default::default()
         }
     }
 

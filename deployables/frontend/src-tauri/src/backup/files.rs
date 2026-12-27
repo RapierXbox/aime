@@ -210,22 +210,37 @@ async fn accept_other_line_ends(db: &DbPool) -> Result<()> {
     Ok(())
 }
 
-/// The settings belong to the device, not to the mail. Above all nothing must be turned on that
-/// sends mail somewhere.
+/// The settings belong to the device, not to the mail, and so do the places models are served from.
+/// Above all nothing must be turned on that sends mail somewhere.
 pub async fn keep_settings(db: &DbPool, file: &Path) -> Result<()> {
     let settings: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings")
         .fetch_all(db)
         .await?;
+    type Provider = (String, String, String, Option<String>, i64);
+    let providers: Vec<Provider> =
+        sqlx::query_as("SELECT id, kind, name, base_url, created_at FROM ai_providers")
+            .fetch_all(db)
+            .await?;
 
     let copy = open(file).await?;
     let mut tx = copy.begin().await?;
-    sqlx::query("DELETE FROM settings")
-        .execute(&mut *tx)
-        .await?;
+    for table in ["DELETE FROM settings", "DELETE FROM ai_providers"] {
+        sqlx::query(table).execute(&mut *tx).await?;
+    }
     for (key, value) in settings {
         sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
             .bind(key)
             .bind(value)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for (id, kind, name, base_url, created_at) in providers {
+        sqlx::query("INSERT INTO ai_providers VALUES (?, ?, ?, ?, ?)")
+            .bind(id)
+            .bind(kind)
+            .bind(name)
+            .bind(base_url)
+            .bind(created_at)
             .execute(&mut *tx)
             .await?;
     }

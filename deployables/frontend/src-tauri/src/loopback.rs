@@ -1,6 +1,7 @@
 //! Takes the answer of a login in the system browser
 //!
-//! At the end the browser is sent to `http://127.0.0.1:<port>/?state=..&code=..`. Every website and
+//! At the end the browser is sent to `http://127.0.0.1:<port>/?state=..&code=..`, or to
+//! `/auth/callback?..` where the other side asks for that path. Every website and
 //! every program on this computer can connect here too, and browsers open connections they never use.
 //! So whatever does not carry our state gets a 404 and the wait goes on.
 
@@ -115,10 +116,13 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
     String::from_utf8(head).ok()
 }
 
+pub const CALLBACK: &str = "/auth/callback";
+
 /// "GET /?state=...&code=... HTTP/1.1"
 fn parse(head: &str, state: &CsrfToken) -> Option<Answer> {
     let target = head.strip_prefix("GET ")?.split(' ').next()?;
-    if !target.starts_with("/?") {
+    let (path, _) = target.split_once('?')?;
+    if !["/", CALLBACK].contains(&path) {
         return None;
     }
     let url = Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
@@ -144,6 +148,7 @@ mod tests {
         let state = CsrfToken::new("ours".into());
         let answer = parse("GET /?state=ours&code=a%2Bb&scope=x HTTP/1.1\r\n", &state).unwrap();
         assert_eq!(answer["code"], "a+b");
+        assert!(parse("GET /auth/callback?state=ours&code=a HTTP/1.1", &state).is_some());
         // the user said no on the page of google
         let refused = parse("GET /?state=ours&error=access_denied HTTP/1.1", &state).unwrap();
         assert!(!refused.contains_key("code"));
