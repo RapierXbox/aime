@@ -193,8 +193,12 @@ export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean; from?: stri
           watchLinks(doc);
           if (!fit) return;
           const root = doc.documentElement;
-          // re-fit when a width change reflows the content
-          new ResizeObserver(() => { frame.style.height = `${root.offsetHeight}px`; }).observe(root);
+          // re-fit when a width change reflows the content. The scroll height has what sticks out of a box
+          // as well, but is never smaller than the frame
+          new ResizeObserver(() => {
+            frame.style.height = "0";
+            frame.style.height = `${Math.max(root.offsetHeight, root.scrollHeight)}px`;
+          }).observe(root);
         }}
       />
     </div>
