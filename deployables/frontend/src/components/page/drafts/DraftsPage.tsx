@@ -12,7 +12,7 @@ export default function DraftsPage({ accountId }: { accountId: string }) {
   const panel = useNavigationStore((s) => s.rightPanel);
   const select = useNavigationStore((s) => s.selectDraft);
   return (
-    <div className="w-[20rem] shrink-0 flex flex-col overflow-y-auto border-r border-border">
+    <div className="min-w-0 flex-1 flex flex-col overflow-y-auto">
       <h2 className="p-3 text-sm font-semibold border-b border-border">
         Drafts
       </h2>

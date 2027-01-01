@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { commands } from "@/bindings";
-import { markReadAfterDelay, setRead } from "./readState";
+import { MARK_READ_DELAY_MS, markReadAfterDelay, setRead } from "./readState";
 
 vi.mock("@/bindings", () => ({
   commands: { setMessageRead: vi.fn(async () => ({ status: "ok" })) },
@@ -14,9 +14,9 @@ describe("markReadAfterDelay", () => {
     send.mockClear();
   });
 
-  it("marks as read after 3s open, not before", () => {
+  it("marks as read after the delay, not before", () => {
     markReadAfterDelay("1", "m");
-    vi.advanceTimersByTime(2999);
+    vi.advanceTimersByTime(MARK_READ_DELAY_MS - 1);
     expect(send).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(send).toHaveBeenCalledWith("1", "m", true);
@@ -24,14 +24,14 @@ describe("markReadAfterDelay", () => {
 
   it("does nothing if the message is closed first", () => {
     markReadAfterDelay("1", "m")();
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(MARK_READ_DELAY_MS);
     expect(send).not.toHaveBeenCalled();
   });
 
   it("does not override a manual 'mark as unread'", async () => {
     markReadAfterDelay("1", "m");
     await setRead("1", "m", false);
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(MARK_READ_DELAY_MS);
     expect(send.mock.calls).toEqual([["1", "m", false]]);
   });
 });

@@ -17,6 +17,7 @@ use thiserror::Error;
 #[cfg(debug_assertions)]
 use specta_typescript::Typescript;
 
+mod ai;
 mod aime;
 mod backup;
 mod email;
@@ -110,14 +111,32 @@ fn command_builder() -> Builder<tauri::Wry> {
             backup::backup_restore,
             backup::backup_delete,
             backup::backup_use_copy,
-            backup::backup_delete_copy
+            backup::backup_delete_copy,
+            ai::ai_providers,
+            ai::ai_save_provider,
+            ai::ai_delete_provider,
+            ai::ai_models,
+            ai::ai_settings,
+            ai::ai_save_settings,
+            ai::ai_chatgpt_log_in,
+            ai::ai_chatgpt_cancel,
+            ai::list_chats,
+            ai::get_chat,
+            ai::send_chat_message,
+            ai::continue_chat,
+            ai::answer_approval,
+            ai::answer_proposal,
+            ai::stop_chat,
+            ai::set_chat_mode,
+            ai::delete_chat
         ])
         .events(collect_events![
             InvalidateEvent,
             jobs::Job,
             aime::AimeAuth,
             search::SearchIndex,
-            backup::BackupActivity
+            backup::BackupActivity,
+            ai::chat::ChatEvent
         ])
         .constant("JOB_HISTORY", jobs::HISTORY)
 }
@@ -148,8 +167,13 @@ pub fn run() {
             setup(app)
         })
         .invoke_handler(invoke_handler)
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                ai::shutdown(app);
+            }
+        });
 }
 
 /// A second start only brings the window of this one to the front
@@ -242,6 +266,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     aime::setup(app);
     search::setup(app);
     backup::setup(app, backup_dir, restored.err());
+    ai::setup(app);
 
     Ok(())
 }

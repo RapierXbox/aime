@@ -323,6 +323,14 @@ impl<S: BackupServer + Clone + 'static> Device<S> {
             .unwrap();
     }
 
+    async fn set_model_server(&self, url: &str) {
+        sqlx::query("INSERT OR REPLACE INTO ai_providers VALUES ('a', 'Custom', 'Mine', ?, 0)")
+            .bind(url)
+            .execute(&self.db)
+            .await
+            .unwrap();
+    }
+
     async fn search(&self) -> Option<String> {
         sqlx::query_scalar("SELECT value FROM settings WHERE key = 'mail_search'")
             .fetch_optional(&self.db)
@@ -428,18 +436,23 @@ async fn a_new_device_gets_the_mail_of_another_one() {
 async fn a_restore_keeps_the_settings_of_the_device() {
     let (_server, laptop, _) = one_backup().await;
     laptop.set_search("on").await;
+    laptop.set_model_server("https://old.example").await;
     laptop.backups.create().await.unwrap();
     laptop.set_search("off").await;
+    laptop.set_model_server("https://new.example").await;
     laptop.backups.restore(laptop.newest().await).await.unwrap();
     laptop
         .backups
         .use_copy(&laptop.copies().await[0].1)
         .await
         .unwrap();
-    assert_eq!(
-        laptop.restart().await.search().await.as_deref(),
-        Some("off")
-    );
+    let laptop = laptop.restart().await;
+    assert_eq!(laptop.search().await.as_deref(), Some("off"));
+    let servers: Vec<String> = sqlx::query_scalar("SELECT base_url FROM ai_providers")
+        .fetch_all(&laptop.db)
+        .await
+        .unwrap();
+    assert_eq!(servers, ["https://new.example"]);
 }
 
 #[tokio::test]
@@ -926,6 +939,11 @@ async fn backups_of_other_versions_and_systems() {
                  DROP TABLE message_embeddings;
                  DROP TABLE settings;
                  DROP TABLE message_refetch;
+                 DROP TABLE ai_providers;
+                 DROP TABLE chat_messages;
+                 DROP TABLE chat_mails;
+                 DROP TABLE chat_drafts;
+                 DROP TABLE chats;
                  DROP INDEX idx_messages_list;
                  DROP INDEX idx_message_has_label_label;
                  DELETE FROM _sqlx_migrations WHERE version >= 6;";
@@ -934,6 +952,11 @@ async fn backups_of_other_versions_and_systems() {
     let older = "ALTER TABLE message_embeddings DROP COLUMN retry_at;
                  ALTER TABLE message_embeddings DROP COLUMN tries;
                  DROP TABLE message_refetch;
+                 DROP TABLE ai_providers;
+                 DROP TABLE chat_messages;
+                 DROP TABLE chat_mails;
+                 DROP TABLE chat_drafts;
+                 DROP TABLE chats;
                  DROP INDEX idx_messages_list;
                  DROP INDEX idx_message_has_label_label;
                  DELETE FROM _sqlx_migrations WHERE version >= 7;";
@@ -975,6 +998,11 @@ async fn no_table_with_secrets_of_the_device() {
     .unwrap();
     let known = [
         "_sqlx_migrations",
+        "ai_providers",
+        "chat_drafts",
+        "chat_mails",
+        "chat_messages",
+        "chats",
         "draft_attempts",
         "drafts",
         "email_accounts",

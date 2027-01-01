@@ -3,7 +3,9 @@
 package llm
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -20,22 +22,68 @@ const (
 	RoleAssistant = "assistant"
 )
 
-// Message is one turn. text only for now, tool calls and their results would get fields of their own
+// Message is one turn, either a plain Text or Blocks
 type Message struct {
-	Role string
-	Text string
+	Role   string
+	Text   string
+	Blocks []Block
+}
+
+// content is the same for both kinds of messages
+func (m Message) content() []Block {
+	if m.Blocks == nil {
+		return []Block{{Type: BlockText, Text: m.Text}}
+	}
+	return m.Blocks
+}
+
+const (
+	BlockText             = "text"
+	BlockThinking         = "thinking"
+	BlockRedactedThinking = "redacted_thinking"
+	BlockToolCall         = "tool_call"
+	BlockToolResult       = "tool_result"
+)
+
+// Block is one part of a message. which fields are set depends on the Type
+type Block struct {
+	Type      string
+	Text      string          // text, thinking
+	Signature string          // thinking, the backend only takes it back unchanged
+	Data      string          // redacted_thinking, the same
+	ID        string          // tool_call and the tool_result that belongs to it
+	Name      string          // tool_call
+	Input     json.RawMessage // tool_call, a json object
+	Content   string          // tool_result
+	IsError   bool            // tool_result
+}
+
+// Tool is something the model can ask for. running it is up to the client
+type Tool struct {
+	Name        string
+	Description string
+	InputSchema json.RawMessage // a json object
 }
 
 type Request struct {
 	System    string
+	Tools     []Tool
 	Messages  []Message // user and assistant take turns, a user is first and last
 	MaxTokens int64     // thinking counts as well
 	Profile   string    // who is asking, see Profiles. empty = the backend is not told
 }
 
-// Piece is the next part of an answer
+// Piece is the next part of an answer, only one of the fields is set
 type Piece struct {
-	Text string
+	Text     string
+	Thinking string     // only to look at, what has to be sent back comes as a Block
+	Start    *ToolStart // the model began to write a call. no Block follows if it never got to the end
+	Block    *Block     // complete, and never a text: that one is already out. calls only count with StopToolUse
+}
+
+type ToolStart struct {
+	ID   string
+	Name string
 }
 
 // Stop says why an answer ended
@@ -43,6 +91,7 @@ type Stop string
 
 const (
 	StopEnd         Stop = "end"
+	StopToolUse     Stop = "tool_use" // it waits for the results of its calls
 	StopMaxTokens   Stop = "max_tokens"
 	StopContextFull Stop = "context_full"
 	StopRefusal     Stop = "refusal" // what was written before it should not be used
@@ -169,6 +218,35 @@ func (m *Model) Chat(ctx context.Context, req Request, emit func(Piece)) (Result
 		return res, clean(ctx, err)
 	}
 	return res, nil
+}
+
+// IsObject tells a json object from everything else, also from broken json
+func IsObject(raw json.RawMessage) bool {
+	return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) && json.Valid(raw)
+}
+
+// emitCall reports false for a call that cannot be used
+func emitCall(call *Block, stop Stop, emit func(Piece)) bool {
+	// no input is normal for a tool without parameters, but only if the model was not cut off before it
+	if len(bytes.TrimSpace(call.Input)) == 0 && (stop == StopToolUse || stop == StopEnd) {
+		call.Input = json.RawMessage("{}")
+	}
+	if call.Name == "" || !IsObject(call.Input) {
+		return false
+	}
+	emit(Piece{Block: call})
+	return true
+}
+
+// brokenCall is the error for an answer with such a call. nil if the answer was cut off in the middle of it,
+// the reason to stop says enough then
+func brokenCall(stop Stop) error {
+	switch stop {
+	case StopMaxTokens, StopContextFull, StopRefusal:
+		return nil
+	default:
+		return &Error{Kind: ErrFailed, Detail: "a tool call without a name or a json object"}
+	}
 }
 
 // clean makes an *Error out of everything and drops texts that are not ours

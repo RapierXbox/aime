@@ -16,23 +16,24 @@ import {
   DialogContent,
   DialogTitle,
 } from "./components/ui/dialog";
-import DraftsPage from "./components/page/drafts/DraftsPage";
 import DraftSync from "./components/page/drafts/DraftSync";
 import AimeSession from "./components/AimeSession";
 import { invalidationKeys } from "./lib/invalidation";
 import { flushAllDrafts } from "./lib/DraftStore";
-import InboxPage from "./components/page/InboxPage";
-import SearchPage from "./components/page/SearchPage";
-import { Separator } from "./components/ui/separator";
+import ListPane from "./components/page/ListPane";
+import ChatPane from "./components/page/chat/ChatPane";
+import { Button } from "./components/ui/button";
+import { layoutOf, MIDDLE_MIN, Pane } from "./components/ui/pane";
 import { MessageView } from "./components/page/inbox/MessageView";
 import EmptyPanel from "./components/EmptyPanel";
 import { followTheme } from "./lib/theme";
 
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { List, Maximize2, MessageSquare, PanelLeftOpen, RefreshCw } from "lucide-react";
 import { commands, events, type MailBox } from "@/bindings";
 import { qk } from "@/lib/queryKeys";
 import { accountSyncState, subscribeSyncJobs, useSyncStore } from "@/lib/SyncStore";
+import { subscribeChats, useChatStore } from "@/lib/chats";
 import { cn } from "@/lib/utils";
 
 const DraftComposer = lazy(() => import("./components/page/drafts/DraftComposer"));
@@ -68,6 +69,8 @@ function App() {
     return () => void listening.then((unlisten) => unlisten());
   }, []);
 
+  useEffect(() => subscribeChats(), []);
+
   useEffect(() => {
     const appWindow = getCurrentWindow();
     let closing = false;
@@ -82,12 +85,29 @@ function App() {
 
   useEffect(() => followTheme(), []);
 
-  const search = useNavigationStore((it) => it.search);
   // the inbox stays selected during a search, but is not shown
   const inbox = useNavigationStore((it) => it.search === null ? it.inbox : null);
   const settings = useNavigationStore((it) => it.settings);
   const closeSettings = useNavigationStore((it) => it.closeSettings);
   const rightPanel = useNavigationStore((it) => it.rightPanel);
+  const chat = useNavigationStore((it) => it.chat);
+  const chatFull = useNavigationStore((it) => it.chatFull);
+
+  // a closed chat is only hidden, so what was typed is there when it is shown again
+  const [lastChat, setLastChat] = useState(chat);
+  if (chat && chat !== lastChat) setLastChat(chat);
+
+  const [listOpen, setListOpen] = useState(true);
+  // whoever picks a mailbox wants to see it
+  useEffect(
+    () =>
+      useNavigationStore.subscribe((now, before) => {
+        if (now.inbox !== before.inbox || now.search !== before.search || now.list !== before.list) setListOpen(true);
+      }),
+    [],
+  );
+
+  const layout = layoutOf({ listOpen, panelOpen: rightPanel !== null, chatOpen: chat !== null, chatFull });
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -106,48 +126,113 @@ function App() {
               className="hover:bg-border ml-1"
               color="var(--muted-foreground)"
             />
-            {inbox && (
-              <InboxHeaderTools
-                accountId={inbox.accountId}
-                inboxId={inbox.inboxId}
-              />
-            )}
-          </header>
-          <div className="flex flex-1 min-h-0">
-            {/* persists component state while improving performance, hides the component while settings are open */}
-            <Activity mode={settings ? "hidden" : "visible"}>
-              {search !== null && <SearchPage query={search} />}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="-ml-2 rounded-none text-muted-foreground hover:bg-border"
+              aria-label={listOpen ? "Hide list" : "Show list"}
+              title={listOpen ? "Hide list" : "Show list"}
+              onClick={() => setListOpen(!listOpen)}
+            >
+              <List />
+            </Button>
+            <div className="ml-auto flex min-w-0 items-center">
               {inbox && (
-                // key forces a remount when switching inbox, so no state leaks across them
-                inbox.inboxId === "DRAFT" ? <DraftsPage key={inbox.accountId} accountId={inbox.accountId} /> : <InboxPage
-                  key={`${inbox.accountId}:${inbox.inboxId}`}
+                <InboxHeaderTools
                   accountId={inbox.accountId}
                   inboxId={inbox.inboxId}
                 />
               )}
-              <Separator orientation="vertical" />
-              <div className="flex-1 min-w-0 overflow-y-auto">
-                {rightPanel ? (
-                  rightPanel.view === "draft" ? <Suspense fallback={<p className="p-4 text-sm">Loading composer…</p>}><DraftComposer key={rightPanel.draftId} accountId={rightPanel.accountId} draftId={rightPanel.draftId} /></Suspense> : <MessageView
-                    accountId={rightPanel.accountId}
-                    message={rightPanel.message}
-                  />
-                ) : (
-                  <EmptyPanel />
-                )}
-              </div>
+              <ChatHeaderTools lastChat={lastChat} />
+            </div>
+          </header>
+          <div className="@container flex flex-1 min-h-0 overflow-x-auto overflow-y-hidden">
+            {/* persists component state while improving performance, hides the component while settings are open */}
+            <Activity mode={settings ? "hidden" : "visible"}>
+              {/* panes are hidden and not removed, so they keep their state and scroll position */}
+              <Activity mode={layout.list ? "visible" : "hidden"}>
+                <Pane name="list" label="Resize list" className={cn("border-r border-border", PANE_IN, { "@max-[912px]:hidden": layout.chat === "beside" })}>
+                  <ListPane />
+                </Pane>
+              </Activity>
+              <Activity mode={layout.middle ? "visible" : "hidden"}>
+                <div className={cn("flex-1 overflow-y-auto", PANE_IN, { "@max-[712px]:min-w-[230px]!": layout.chat === "beside" })} style={{ minWidth: MIDDLE_MIN }}>
+                  {rightPanel ? (
+                    rightPanel.view === "draft" ? <Suspense fallback={<p className="p-4 text-sm">Loading composer…</p>}><DraftComposer key={rightPanel.draftId} accountId={rightPanel.accountId} draftId={rightPanel.draftId} /></Suspense> : <MessageView
+                      accountId={rightPanel.accountId}
+                      message={rightPanel.message}
+                    />
+                  ) : (
+                    <EmptyPanel />
+                  )}
+                </div>
+              </Activity>
+              {lastChat && (
+                <Activity mode={layout.chat === "hidden" ? "hidden" : "visible"}>
+                  <Pane
+                    name="chat"
+                    label="Resize chat"
+                    grow={layout.chat === "full"}
+                    className={cn(PANE_IN, { "border-l border-border": layout.chat === "beside" })}
+                  >
+                    <ChatPane id={lastChat.id} beside={layout.chat === "beside"} />
+                  </Pane>
+                </Activity>
+              )}
             </Activity>
           </div>
         </SidebarInset>
       </SidebarProvider>
       <Dialog open={!!settings} onOpenChange={(open) => !open && closeSettings()}>
-        <DialogContent aria-describedby={undefined} className="flex h-[80vh] p-0 gap-0 rounded-none sm:max-w-3xl">
+        <DialogContent aria-describedby={undefined} className="flex h-[min(88vh,52rem)] gap-0 rounded-none p-0 sm:max-w-[min(56rem,calc(100%-2rem))]">
           <DialogTitle className="sr-only">Settings</DialogTitle>
           {/* Settings throws without a section; content stays mounted during the close animation */}
           {settings && <Settings />}
         </DialogContent>
       </Dialog>
     </QueryClientProvider>
+  );
+}
+
+// next to a chat the list needs 200 + 340 + 372, the smallest widths of the panes in ui/pane.tsx. Below that
+// it is hidden, and below 340 + 372 the mail gets narrower, down to what the smallest window leaves.
+// only the pane that appears fades in. a moving width would wrap the text of the others again and again
+const PANE_IN = "animate-in fade-in duration-200 motion-reduce:animate-none";
+
+// shows and hides the chat, and the mail or draft beside it
+function ChatHeaderTools({ lastChat }: { lastChat: { id: string | null } | null }) {
+  const { chat, chatFull, rightPanel, newChat, closeChat, setChatFull } = useNavigationStore();
+
+  const showChat = () => {
+    const exists = useChatStore.getState().chats?.some((it) => it.id === lastChat?.id);
+    if (exists) useNavigationStore.setState({ chat: lastChat, chatFull: false });
+    else newChat();
+  };
+  const panelName = rightPanel?.view === "draft" ? "draft" : "mail";
+
+  return (
+    <div className="flex shrink-0 items-center gap-1 pr-1">
+      <Button
+        variant="ghost"
+        size="xs"
+        className="rounded-none text-muted-foreground hover:bg-border"
+        onClick={chat ? closeChat : showChat}
+      >
+        <MessageSquare />
+        {chat ? "Hide chat" : "Show chat"}
+      </Button>
+      {chat && rightPanel && (
+        <Button
+          variant="outline"
+          size="xs"
+          className="rounded-none border-muted-foreground/60"
+          onClick={() => setChatFull(!chatFull)}
+        >
+          {chatFull ? <PanelLeftOpen /> : <Maximize2 />}
+          {chatFull ? `Show ${panelName}` : `Hide ${panelName}`}
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -175,8 +260,8 @@ function InboxHeaderTools({
   const sync = useSyncStore((s) => s.sync);
 
   return (
-    <div className="ml-auto flex items-center gap-2 mx-2 select-none">
-      <span className="font-heading text-muted-foreground">
+    <div className="flex min-w-0 items-center gap-2 mx-2 select-none">
+      <span className="min-w-0 truncate font-heading text-muted-foreground">
         {accountName ? `${accountName} — ${inboxId}` : inboxId}
       </span>
       <button

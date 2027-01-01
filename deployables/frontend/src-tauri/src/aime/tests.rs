@@ -553,11 +553,15 @@ struct Server {
 impl Server {
     /// with an account that belongs to EMAIL and PASSWORD
     async fn start() -> Self {
+        Self::start_with(Router::new()).await
+    }
+
+    async fn start_with(routes: Router) -> Self {
         let backend = Shared::default();
         backend.lock().unwrap().password = Some(PASSWORD.to_owned());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = router(backend.clone());
+        let app = router(backend.clone()).merge(routes);
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self { url, backend, task }
     }
@@ -570,6 +574,14 @@ impl Server {
 
 fn client(url: &str, store: &MemoryStore) -> AimeClient {
     AimeClient::new(url, Box::new(store.clone()), Box::new(|_| {}))
+}
+
+/// Logged in at a server that also has these routes
+pub async fn client_of(routes: Router) -> AimeClient {
+    let server = Server::start_with(routes).await;
+    let client = client(&server.url, &MemoryStore::default());
+    client.log_in(password_login(), "laptop").await.unwrap();
+    client
 }
 
 fn password_login() -> LoginMethod {

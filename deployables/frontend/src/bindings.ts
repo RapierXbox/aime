@@ -120,12 +120,46 @@ export const commands = {
 	/**  Restarts the app with this copy of the database. The current one becomes a copy too. */
 	backupUseCopy: (name: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_use_copy", { name })),
 	backupDeleteCopy: (name: string) => typedError<null, AimeError>(__TAURI_INVOKE("backup_delete_copy", { name })),
+	aiProviders: () => typedError<Provider[], AiError>(__TAURI_INVOKE("ai_providers")),
+	/**  adds a provider or changes it, a key for another address has to be entered again */
+	aiSaveProvider: (provider: NewProvider) => typedError<Provider, AiError>(__TAURI_INVOKE("ai_save_provider", { provider })),
+	/**  also forgets its key or login */
+	aiDeleteProvider: (id: string) => typedError<null, AiError>(__TAURI_INVOKE("ai_delete_provider", { id })),
+	/**  asks the provider, so this also tells if its key works */
+	aiModels: (provider: string) => typedError<Model[], AiError>(__TAURI_INVOKE("ai_models", { provider })),
+	aiSettings: () => typedError<AiSettings, AiError>(__TAURI_INVOKE("ai_settings")),
+	aiSaveSettings: (settings: AiSettings) => typedError<null, AiError>(__TAURI_INVOKE("ai_save_settings", { settings })),
+	/**  opens the browser and adds the provider once the user agreed there */
+	aiChatgptLogIn: () => typedError<Provider, AiError>(__TAURI_INVOKE("ai_chatgpt_log_in")),
+	/**  ends the wait for the browser */
+	aiChatgptCancel: () => typedError<null, AiError>(__TAURI_INVOKE("ai_chatgpt_cancel")),
+	/**  newest first */
+	listChats: () => typedError<ChatSummary[], AiError>(__TAURI_INVOKE("list_chats")),
+	/**  follow the [`chat::ChatEvent`]s first, then nothing falls in between */
+	getChat: (chatId: string) => typedError<Chat, AiError>(__TAURI_INVOKE("get_chat", { chatId })),
+	/**
+	 *  starts a new chat without a `chat_id`. Calls that still wait for approval count as refused. `share` if
+	 *  another provider than before may get all of the chat.
+	 */
+	sendChatMessage: (chatId: string | null, parts: NewPart[], model: ModelChoice, mode: PermissionMode, share: boolean) => typedError<ChatSummary, AiError>(__TAURI_INVOKE("send_chat_message", { chatId, parts, model, mode, share })),
+	/**  goes on where an error, a stop or a restart ended the last run, `share` as for a message */
+	continueChat: (chatId: string, model: ModelChoice, share: boolean) => typedError<null, AiError>(__TAURI_INVOKE("continue_chat", { chatId, model, share })),
+	/**  the run goes on once every call of the step is decided */
+	answerApproval: (chatId: string, callId: string, approved: boolean) => typedError<null, AiError>(__TAURI_INVOKE("answer_approval", { chatId, callId, approved })),
+	/**  takes or drops the change the model suggested for an edited draft, `seq` is the one of the message */
+	answerProposal: (chatId: string, seq: number, callId: string, accepted: boolean) => typedError<null, AiError>(__TAURI_INVOKE("answer_proposal", { chatId, seq, callId, accepted })),
+	stopChat: (chatId: string) => typedError<null, AiError>(__TAURI_INVOKE("stop_chat", { chatId })),
+	/**  also counts for the run that is going on */
+	setChatMode: (chatId: string, mode: PermissionMode) => typedError<null, AiError>(__TAURI_INVOKE("set_chat_mode", { chatId, mode })),
+	/**  its drafts stay */
+	deleteChat: (chatId: string) => typedError<null, AiError>(__TAURI_INVOKE("delete_chat", { chatId })),
 };
 
 /** Events */
 export const events = {
 	aimeAuth: makeEvent<AimeAuth>("aime-auth"),
 	backupActivity: makeEvent<BackupActivity>("backup-activity"),
+	chatEvent: makeEvent<ChatEvent>("chat-event"),
 	invalidateEvent: makeEvent<InvalidateEvent>("invalidate-event"),
 	job: makeEvent<Job>("job"),
 	searchIndex: makeEvent<SearchIndex>("search-index"),
@@ -135,6 +169,20 @@ export const events = {
 export const JOB_HISTORY = 65536 as const;
 
 /* Types */
+export type AiError = { kind: "NoProvider" } | { kind: "KeyMissing" } | { kind: "KeyRefused" } | { kind: "LoggedOut" } | { kind: "Unreachable" } | { kind: "Busy" } | { kind: "RateLimited"; retry_after_secs: number | null } | { kind: "OutOfCredits" } | { kind: "PlanUsedUp" } | { kind: "PlanNotEligible" } | { kind: "ModelNotFound" } | 
+/**  Ollama can pass a model of its cloud off as one of this device */
+{ kind: "NotLocal" } | { kind: "ContextFull" } | { kind: "CutOff" } | { kind: "Declined" } | 
+/**  the provider says what is wrong */
+{ kind: "Provider"; status: number | null; message: string } | { kind: "BadAnswer" } | { kind: "LiteRtMissing" } | { kind: "LiteRtFailed" } | { kind: "InvalidUrl" } | { kind: "Browser" } | { kind: "BrowserTimeout" } | { kind: "Cancelled" } | { kind: "Stopped" } | { kind: "Interrupted" } | { kind: "TooManySteps" } | { kind: "ChatNotFound" } | { kind: "ChatBusy" } | 
+/**  the user has to agree first that the chat goes there */
+{ kind: "OtherProvider" } | { kind: "NothingToDecide" } | { kind: "Keyring" } | { kind: "Database" };
+
+export type AiSettings = {
+	stops: ModelStop[],
+	/**  index of the stop that new chats begin with */
+	start: number,
+};
+
 export type AimeAccount = {
 	account_id: number,
 	email: string,
@@ -234,6 +282,52 @@ export type BackupStatus = {
 
 export type BackupStep = "Copying" | "Encrypting" | "Uploading" | "Downloading" | "Decrypting" | "Checking";
 
+export type Chat = {
+	summary: ChatSummary,
+	/**  everything the text can cite as `[m<n>]` */
+	mails: MailRef[],
+	messages: ChatMessage[],
+};
+
+/**  Follows all chats, one kind of event keeps them in order */
+export type ChatEvent = { type: "Changed"; chat: ChatSummary } | { type: "Message"; chat_id: string; message: ChatMessage } | 
+/**  new or changed, the others stay */
+{ type: "Mails"; chat_id: string; mails: MailRef[] } | { type: "Deleted"; chat_id: string };
+
+/**  A message of the user or one step of the model. A step that calls tools is followed by the next. */
+export type ChatMessage = {
+	seq: number,
+	/**
+	 *  Grows with every change, so an old copy never replaces a newer one. Starts again when a step is
+	 *  done again, `created_at` is newer then.
+	 */
+	rev: number,
+	role: Role,
+	parts: Part[],
+	/**  who wrote it, `None` for the user */
+	model: ModelChoice | null,
+	/**  why the step did not end by itself */
+	problem: AiError | null,
+	created_at: number,
+};
+
+export type ChatStatus = "Idle" | "Working" | 
+/**  ended with calls that wait for the user */
+"NeedsApproval";
+
+export type ChatSummary = {
+	id: string,
+	title: string,
+	mode: PermissionMode,
+	status: ChatStatus,
+	/**  mentioned or read in this chat, not all it has only listed */
+	mails: MailRef[],
+	/**  drafts of this chat that were neither sent nor deleted */
+	open_drafts: number,
+	/**  unix time in milliseconds */
+	updated_at: number,
+};
+
 export type ComposeMode = "New" | "Reply" | "ReplyAll" | "Forward";
 
 export type ConflictChoice = "UseGmail" | "KeepLocalAsCopy";
@@ -246,6 +340,11 @@ export type CopyKind =
 
 /**  Newtype because specta only exports an i64 when told how */
 export type DeviceId = number;
+
+export type Direction = {
+	title: string,
+	detail: string,
+};
 
 export type Draft = {
 	id: string,
@@ -278,6 +377,9 @@ export type DraftFields = {
 };
 
 export type DraftStatus = "Local" | "Synced" | "Conflict" | "Missing" | "Unsupported" | "Sending" | "Unknown" | "Sent" | "Deleted";
+
+/**  How much a model thinks before it answers. Which of these a model knows is up to its provider. */
+export type Effort = "Off" | "Low" | "Medium" | "High" | "XHigh" | "Max";
 
 export type EnrollmentToken = {
 	enrollment_token: string,
@@ -325,7 +427,9 @@ export type Job = {
 	started_at: number,
 };
 
-export type JobKind = "Sync" | "Backfill";
+export type JobKind = "Sync" | "Backfill" | 
+/**  a model works on a chat */
+"Agent";
 
 export type JobStatus = { type: "Running"; 
 /**  latest step */
@@ -365,6 +469,21 @@ export type LoginMethod = { kind: "Password"; email: string; password: string } 
 
 export type MailBox = "INBOX" | "SENT" | "DRAFT" | "STARRED" | "TRASH" | "SPAM";
 
+export type MailCard = {
+	n: number,
+	note: string,
+};
+
+/**  A mail as this chat knows it, `m<n>` for the model */
+export type MailRef = {
+	n: number,
+	account_id: string,
+	message_id: string,
+	subject: string | null,
+	from: string | null,
+	date: number | null,
+};
+
 export type Message = {
 	provider_msg_id: string | null,
 	contents: MessageContents[],
@@ -396,13 +515,93 @@ export type MessageContents = {
 
 export type MissingField = "ThreadId" | "SyncCursor" | "LabelIds" | "InternalDate" | "SizeEstimate" | "DateHeader" | "FromAddr" | "ToAddrs" | "CcAddrs" | "InReplyTo" | "MsgReferences" | "Subject" | "Snippet" | "MsgId" | "Payload" | "Headers" | "InLabel";
 
+export type Model = {
+	id: string,
+	name: string,
+	/**  without tools a model can only talk */
+	tools: boolean,
+	/**  empty if it cannot be chosen */
+	efforts: Effort[],
+};
+
+/**  The one route of a run. A failure never moves mail to another one. */
+export type ModelChoice = {
+	/**  id of the [`super::provider::Provider`] */
+	provider: string,
+	model: string,
+	/**  `None` leaves it to the provider */
+	effort: Effort | null,
+};
+
+/**  One stop of the model slider */
+export type ModelStop = {
+	provider: string,
+	model: string,
+	/**  as shown, a model id is rarely nice to read */
+	name: string,
+	effort: Effort | null,
+	/**  css color, `#rrggbb` */
+	color: string,
+};
+
 export type NewBackupKey = {
 	words: string[],
 	/**  the words as a qr code, an svg image */
 	qr_code: string,
 };
 
+/**  What the composer sends, mails by their real id since they may be new to the chat */
+export type NewPart = { type: "Text"; text: string } | { type: "Paste"; text: string } | { type: "Picked"; text: string } | { type: "Mail"; account_id: string; message_id: string };
+
+/**  What the settings send. A key is only ever written. */
+export type NewProvider = {
+	/**  `None` for a new custom one */
+	id: string | null,
+	kind: ProviderKind,
+	name: string,
+	base_url: string | null,
+	/**  `None` keeps the stored one */
+	key: string | null,
+};
+
+export type Part = ({ type: "Text"; text: string }) & { n?: never } | 
+/**  text the user pasted, shown as a chip */
+({ type: "Paste"; text: string }) & { n?: never } | 
+/**  a direction the user picked. The model wrote it, so it does not count as their own words */
+({ type: "Picked"; text: string }) & { n?: never } | 
+/**  a mail the user mentioned, by its number in this chat */
+({ type: "Mail"; n: number }) & { text?: never } | ({ type: "Thinking"; text: string }) & { n?: never } | {
+	type: "Tool",
+} & ToolCall;
+
 export type PasskeyId = number;
+
+/**  What a chat may do on its own */
+export type PermissionMode = "ReadOnly" | 
+/**  everything that changes mail waits for the user */
+"Ask" | 
+/**  a second look of the model decides about changes that can be undone, sending always asks */
+"Auto";
+
+export type Provider = {
+	/**  the kind for all but custom ones, those there can be many of */
+	id: string,
+	kind: ProviderKind,
+	name: string,
+	base_url: string | null,
+	/**  a key or login is stored */
+	has_key: boolean,
+	/**  mail does not leave this device */
+	local: boolean,
+};
+
+export type ProviderKind = "Anthropic" | "OpenAi" | "Google" | 
+/**  the ChatGPT subscription of the user */
+"ChatGpt" | 
+/**  credits of the aime account */
+"Aime" | "Ollama" | "LiteRt" | 
+/**  any other server with the chat completions api of OpenAI */
+"Custom";
 
 export type RemoteDraft = {
 	id: string,
@@ -415,6 +614,8 @@ export type RemoteDraft = {
 	operation_id: string | null,
 	from: string,
 };
+
+export type Role = "User" | "Assistant";
 
 export type SearchHit = {
 	account_id: string,
@@ -465,6 +666,49 @@ export type SqlxError = "RowNotFound" |
  *  `tauri::Error` is `#[non_exhaustive]` and huge — only the codes we act on.
  */
 export type TauriError = "InvalidArgs" | "Setup" | "Other";
+
+export type ToolCall = {
+	id: string,
+	name: string,
+	/**  a json object once the model is done writing */
+	input: string,
+	state: ToolState,
+	/**  what the frontend draws, made and checked here and not by the model */
+	view: View | null,
+};
+
+export type ToolState = 
+/**  the model still writes the input */
+{ type: "Writing" } | 
+/**  was not looked at yet */
+{ type: "Pending" } | { type: "NeedsApproval"; 
+/**  why the automatic check did not let it through */
+reason: string | null } | 
+/**  the user said yes, it runs as soon as all calls of the step are decided */
+{ type: "Approved" } | 
+/**  after a crash nobody knows if it happened, so it is never run again */
+{ type: "Running" } | { type: "Done" } | { type: "Denied" } | { type: "Failed"; message: string };
+
+/**  The blocks a chat can show. The model only fills in text and picks mails and drafts by number. */
+export type View = 
+/**  a mailbox was listed */
+{ type: "Listed"; mailbox: string; count: number } | 
+/**  mails were read */
+{ type: "Read"; mails: number[] } | 
+/**  mails with a reason for each */
+{ type: "Mails"; cards: MailCard[] } | 
+/**  ways to answer, picking one sends it as the next message */
+{ type: "Directions"; directions: Direction[] } | 
+/**  a draft of this chat, its content comes from the draft itself */
+{ type: "Draft"; account_id: string; draft_id: string } | 
+/**  a change to a draft that the user edited in the meantime, they decide which one stays */
+{ type: "Proposal"; account_id: string; draft_id: string; fields: DraftFields; 
+/**  `None` until the user decided */
+accepted: boolean | null } | 
+/**  mark as read or unread */
+{ type: "MarkRead"; mails: number[]; read: boolean } | 
+/**  exactly what is sent if the user agrees */
+{ type: "Send"; draft_id: string; from: string; fields: DraftFields };
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

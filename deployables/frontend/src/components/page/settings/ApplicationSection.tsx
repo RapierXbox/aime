@@ -14,8 +14,8 @@ const ApplicationSection: React.FC = () => {
   const setTheme = useThemeStore((state) => state.setTheme);
 
   return (
-    <section className="flex flex-col gap-2 w-full">
-      <span className="text-2xl font-heading">Application</span>
+    <section className="flex w-full flex-col gap-3">
+      <h1 className="mb-3 font-heading text-2xl font-medium">Application</h1>
       <span className="text-xl font-heading">Theme</span>
       <div role="group" aria-label="Theme" className="flex gap-2">
         {THEMES.map((it) => (

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { commands, type Message } from "@/bindings";
+import { useComposerStore } from "@/lib/composer";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { useSyncStore } from "@/lib/SyncStore";
 import InboxPage from "./InboxPage";
@@ -128,6 +129,19 @@ describe("InboxPage", () => {
     expect(commands.listMessages).toHaveBeenCalledTimes(3);
     useSyncStore.setState({ byAccount: {} });
     vi.useRealTimers();
+  });
+
+  it("mentions a mail in a chat on shift-click instead of opening it", async () => {
+    vi.mocked(commands.listMessages).mockResolvedValue(page([message("first")]));
+    show();
+    fireEvent.click(await screen.findByText("first"), { shiftKey: true });
+    expect(useComposerStore.getState().waiting).toEqual([
+      { account_id: "1", message_id: "first", subject: "first", from: "a@example.com" },
+    ]);
+    expect(useNavigationStore.getState().chat).toEqual({ id: null });
+    // opening waits for the drafts first, so give it the chance to happen
+    await act(async () => {});
+    expect(open()).toBeNull();
   });
 
   it("opens mails with the arrow keys and stops at both ends", async () => {

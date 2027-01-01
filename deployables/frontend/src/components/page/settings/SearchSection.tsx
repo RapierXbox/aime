@@ -54,8 +54,8 @@ const MailSearch: React.FC = () => {
 };
 
 const SearchSection: React.FC = () => (
-  <section className="flex flex-col gap-2 w-full">
-    <span className="text-2xl font-heading">Search</span>
+  <section className="flex w-full flex-col gap-3">
+    <h1 className="mb-3 font-heading text-2xl font-medium">Search</h1>
     <AimeGate>
       <MailSearch />
     </AimeGate>

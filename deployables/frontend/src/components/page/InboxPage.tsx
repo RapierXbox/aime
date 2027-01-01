@@ -2,7 +2,10 @@ import { commands, type MailBox, type Message } from "@/bindings";
 import { qk } from "@/lib/queryKeys";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import React from "react";
+import ChatBadge from "@/components/ChatBadge";
+import { RowMenu, RowMenuItem } from "@/components/RowMenu";
 import { Button } from "@/components/ui/button";
+import { mentionMail, mentionOf } from "@/lib/composer";
 import { cn } from "@/lib/utils";
 import {
   cleanSubject,
@@ -19,7 +22,7 @@ import {
 } from "@/lib/SyncStore";
 import { setRead } from "@/lib/readState";
 import { useRefreshWhileSyncing } from "@/lib/useRefreshWhileSyncing";
-import { ContextMenu, Progress as ProgressBar } from "radix-ui";
+import { Progress as ProgressBar } from "radix-ui";
 
 
 const InboxPage: React.FC<{
@@ -100,7 +103,7 @@ const InboxPage: React.FC<{
   };
 
   return (
-    <div ref={list} tabIndex={0} role="group" aria-label="Messages, use arrow up and down to open" onKeyDown={onKeyDown} className="w-[20rem] flex flex-col min-h-0 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
+    <div ref={list} tabIndex={0} role="group" aria-label="Messages, use arrow up and down to open" onKeyDown={onKeyDown} className="min-w-0 flex-1 flex flex-col min-h-0 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
       <SyncProgress accountId={accountId} />
       {error && (
         <p role="alert" className="shrink-0 px-2 pt-2 text-xs text-destructive">
@@ -113,9 +116,11 @@ const InboxPage: React.FC<{
             {group.messages.map((msg) => (
               <EmailPreview
                 key={msg.provider_msg_id}
+                accountId={accountId}
                 message={msg}
                 active={msg.provider_msg_id === selectedId}
                 onSelect={() => void selectEmail(accountId, msg).catch(() => {})}
+                onAsk={() => mentionMail(mentionOf(accountId, msg))}
                 onSetRead={(read) => changeRead(msg.provider_msg_id!, read)}
               />
             ))}
@@ -185,59 +190,63 @@ const SyncProgress: React.FC<{ accountId: string }> = ({ accountId }) => {
 };
 
 const EmailPreview: React.FC<{
+  accountId: string;
   message: Message;
   active: boolean;
   onSelect: () => void;
+  onAsk: () => void;
   onSetRead: (read: boolean) => void;
-}> = ({ message, active, onSelect, onSetRead }) => {
+}> = ({ accountId, message, active, onSelect, onAsk, onSetRead }) => {
   const unread = message.label_ids.includes("UNREAD");
   const parsed = sentDate(message.date_header, message.internal_date);
 
   // ponytail: fixed 72px row, h-18 (py-1 8 + text-sm 20 + text-xs 16 + 2x text-xxs 28).
   // Keep in sync with the type scale; lets a virtualizer use a plain estimateSize.
   return (
-    <ContextMenu.Root>
-      <ContextMenu.Trigger asChild>
-        <div
-          className={cn("px-2 py-1 h-18 overflow-hidden cursor-pointer", {
-            "bg-sidebar-accent": active,
-          })}
-          onClick={onSelect}
-        >
-          <div className="flex items-center">
-            {unread && (
-              <span
-                className="size-2 shrink-0 rounded-full bg-primary mr-2"
-                title="Unread"
-              >
-                <span className="sr-only">Unread</span>
-              </span>
-            )}
-            <p className="min-w-0 font-semibold text-sm line-clamp-1 select-none">
-              {displayName(message.from_addr ?? "")}
-            </p>
-            <p className="shrink-0 text-xs ml-auto text-muted-foreground select-none">
-              {parsed ? formatDateHeader(parsed) : ""}
-            </p>
-          </div>
-
-          <p className="text-xs line-clamp-1 select-none">{cleanSubject(message.subject ?? "")}</p>
-          <p className="text-xxs line-clamp-2 text-muted-foreground select-none">
-            {decodeSnippet(message.snippet ?? "")}
+    <RowMenu
+      items={
+        <>
+          <RowMenuItem onSelect={() => onSetRead(unread)}>
+            {unread ? "Mark as read" : "Mark as unread"}
+          </RowMenuItem>
+          <RowMenuItem onSelect={onAsk}>Ask about this mail</RowMenuItem>
+        </>
+      }
+    >
+      <div
+        className={cn("px-2 py-1 h-18 overflow-hidden cursor-pointer", {
+          "bg-sidebar-accent": active,
+        })}
+        // shift would select the text up to here
+        onMouseDown={(e) => e.shiftKey && e.preventDefault()}
+        onClick={(e) => (e.shiftKey ? onAsk() : onSelect())}
+      >
+        <div className="flex items-center">
+          {unread && (
+            <span
+              className="size-2 shrink-0 rounded-full bg-primary mr-2"
+              title="Unread"
+            >
+              <span className="sr-only">Unread</span>
+            </span>
+          )}
+          <p className="min-w-0 font-semibold text-sm line-clamp-1 select-none">
+            {displayName(message.from_addr ?? "")}
+          </p>
+          <p className="shrink-0 text-xs ml-auto text-muted-foreground select-none">
+            {parsed ? formatDateHeader(parsed) : ""}
           </p>
         </div>
-      </ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Content className="z-50 min-w-40 border border-border bg-popover py-1 text-sm text-popover-foreground">
-          <ContextMenu.Item
-            className="cursor-pointer select-none px-3 py-1 outline-none data-highlighted:bg-accent"
-            onSelect={() => onSetRead(unread)}
-          >
-            {unread ? "Mark as read" : "Mark as unread"}
-          </ContextMenu.Item>
-        </ContextMenu.Content>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
+
+        <p className="text-xs line-clamp-1 select-none">{cleanSubject(message.subject ?? "")}</p>
+        <div className="flex items-end gap-2">
+          <p className="min-w-0 flex-1 text-xxs line-clamp-2 text-muted-foreground select-none">
+            {decodeSnippet(message.snippet ?? "")}
+          </p>
+          <ChatBadge accountId={accountId} message={message} />
+        </div>
+      </div>
+    </RowMenu>
   );
 };
 

@@ -482,8 +482,8 @@ const CopiesOnDevice: React.FC = () => {
 };
 
 const BackupSection: React.FC = () => (
-  <section className="flex flex-col gap-2 w-full">
-    <span className="text-2xl font-heading">Backup</span>
+  <section className="flex w-full flex-col gap-3">
+    <h1 className="mb-3 font-heading text-2xl font-medium">Backup</h1>
     <CopiesOnDevice />
     <AimeGate>
       <MailBackup />

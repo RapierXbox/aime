@@ -126,6 +126,20 @@ impl Api {
         Self::send(request).await
     }
 
+    /// The answer may take as long as it wants, whoever reads it has to notice when nothing comes
+    pub async fn stream(
+        &self,
+        path: &str,
+        session: &str,
+        body: &Value,
+    ) -> Result<Response, ApiError> {
+        let request = self
+            .request(Method::POST, path, Some(session))
+            .json(body)
+            .timeout(TRANSFER_TIMEOUT);
+        Self::send(request).await
+    }
+
     /// Sends a file as the body
     pub async fn upload(
         &self,

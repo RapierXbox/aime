@@ -34,13 +34,14 @@ var holdTimeout = chargeTimeout
 var chatHeartbeat = 15 * time.Second
 
 type chatMessage struct {
-	Role    string `json:"role"` // user | assistant
-	Content string `json:"content"`
+	Role    string      `json:"role"` // user | assistant
+	Content chatContent `json:"content"`
 }
 
 type chatReq struct {
 	Model     string        `json:"model"` // a name from GET /v1/models
 	System    string        `json:"system"`
+	Tools     []chatTool    `json:"tools"` // the client runs them, we only pass the calls on
 	Messages  []chatMessage `json:"messages"`
 	MaxTokens int64         `json:"max_tokens"` // left out = the most the model may write
 	Stream    bool          `json:"stream"`
@@ -59,7 +60,7 @@ type chatUsage struct {
 type chatRes struct {
 	Model      string       `json:"model"`
 	Message    *chatMessage `json:"message,omitempty"`
-	StopReason llm.Stop     `json:"stop_reason"` // end | max_tokens | context_full | refusal | other
+	StopReason llm.Stop     `json:"stop_reason"` // end | tool_use | max_tokens | context_full | refusal | other
 	Usage      chatUsage    `json:"usage"`
 }
 
@@ -80,6 +81,7 @@ type modelRes struct {
 	External      bool       `json:"external"` // the text goes to somebody else, ask before the first call
 	ContextTokens int64      `json:"context_tokens"`
 	MaxTokens     int64      `json:"max_tokens"`
+	Tools         bool       `json:"tools"`
 	Price         modelPrice `json:"microcredits_per_million_tokens"`
 }
 
@@ -96,6 +98,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			External:      m.External,
 			ContextTokens: m.ContextTokens,
 			MaxTokens:     m.MaxTokens,
+			Tools:         !m.NoTools,
 			Price:         modelPrice{Input: m.InputPrice, Output: m.OutputPrice, CacheRead: m.CacheReadPrice, CacheWrite: m.CacheWritePrice},
 		})
 	}
@@ -181,7 +184,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	answer := &chatWriter{w: w, rc: http.NewResponseController(w), stream: body.Stream,
+	answer := &chatWriter{w: w, rc: http.NewResponseController(w), stream: body.Stream, blocks: body.usesBlocks(),
 		until: time.Now().Add(s.Cfg.LLM.Timeout + chatWriteTimeout)}
 	res, err := s.runChat(ctx, model, req, answer)
 	if err != nil {
@@ -225,6 +228,11 @@ func (b chatReq) toLLM(m *llm.Model) (llm.Request, string) {
 	if req.MaxTokens < 1 || req.MaxTokens > m.MaxTokens {
 		return req, fmt.Sprintf("max_tokens must be 1..%d", m.MaxTokens)
 	}
+	var problem string
+	if req.Tools, problem = toolsToLLM(b.Tools, m); problem != "" {
+		return req, problem
+	}
+	var waiting map[string]bool // the calls of the message before
 	for i, msg := range b.Messages {
 		role := llm.RoleUser
 		if i%2 == 1 {
@@ -233,10 +241,14 @@ func (b chatReq) toLLM(m *llm.Model) (llm.Request, string) {
 		if msg.Role != role {
 			return req, "user and assistant must take turns, starting with user"
 		}
-		if strings.TrimSpace(msg.Content) == "" {
-			return req, "a message is empty"
+		out, problem := msg.toLLM()
+		if problem != "" {
+			return req, problem
 		}
-		req.Messages = append(req.Messages, llm.Message{Role: msg.Role, Text: msg.Content})
+		if waiting, problem = answerCalls(waiting, out.Blocks); problem != "" {
+			return req, problem
+		}
+		req.Messages = append(req.Messages, out)
 	}
 	if len(b.Messages)%2 == 0 {
 		return req, "the last message must be from user"
@@ -405,14 +417,18 @@ func retryAfter(w http.ResponseWriter, d time.Duration) {
 	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(d.Seconds()+0.999))))
 }
 
-// chatWriter sends the answer, as server sent events (text..., then done or error) or as one json at the end.
+// chatWriter sends the answer, as server sent events (text, thinking, tool_start and block, then done or error)
+// or as one json at the end.
 // the status line waits for the first event or heartbeat, so a call the backend turns down right away still
 // gets a real status. after a failed write everything is dropped, the client is gone
 type chatWriter struct {
 	w      http.ResponseWriter
 	rc     *http.ResponseController
 	stream bool
-	text   strings.Builder // only without stream
+	blocks bool // the client knows more than text, see usesBlocks
+	// only without stream: the blocks that are complete, and the text after them
+	content []llm.Block
+	text    strings.Builder
 	// no write goes past it. a client that reads very slowly would hold the call, and its place among the
 	// calls at once, far longer than the timeout and the hold last
 	until time.Time
@@ -423,10 +439,33 @@ type chatWriter struct {
 }
 
 func (c *chatWriter) piece(p llm.Piece) {
-	if c.stream {
+	switch {
+	case p.Text == "" && !c.blocks:
+	case !c.stream:
+		c.collect(p)
+	case p.Text != "":
 		c.event("text", map[string]string{"text": p.Text})
-	} else {
-		c.text.WriteString(p.Text)
+	case p.Thinking != "":
+		c.event("thinking", map[string]string{"text": p.Thinking})
+	case p.Start != nil:
+		c.event("tool_start", map[string]string{"id": p.Start.ID, "name": p.Start.Name})
+	case p.Block != nil:
+		c.event("block", blockJSON(*p.Block))
+	}
+}
+
+func (c *chatWriter) collect(p llm.Piece) {
+	c.text.WriteString(p.Text)
+	if p.Block != nil {
+		c.endText()
+		c.content = append(c.content, *p.Block)
+	}
+}
+
+func (c *chatWriter) endText() {
+	if c.text.Len() > 0 {
+		c.content = append(c.content, llm.Block{Type: llm.BlockText, Text: c.text.String()})
+		c.text.Reset()
 	}
 }
 
@@ -435,7 +474,13 @@ func (c *chatWriter) done(res chatRes) {
 		c.event("done", res)
 		return
 	}
-	res.Message = &chatMessage{Role: llm.RoleAssistant, Content: c.text.String()}
+	res.Message = &chatMessage{Role: llm.RoleAssistant}
+	if len(c.content) == 0 {
+		res.Message.Content.text = c.text.String()
+	} else {
+		c.endText()
+		res.Message.Content.blocks = c.content
+	}
 	c.json(http.StatusOK, res)
 }
 
@@ -455,7 +500,7 @@ func (c *chatWriter) json(status int, v any) {
 }
 
 func (c *chatWriter) event(name string, v any) {
-	data, _ := json.Marshal(v) // plain structs, cannot fail. and never a line break inside
+	data, _ := json.Marshal(v) // plain structs and checked json, cannot fail. and never a line break inside
 	c.write("event: " + name + "\ndata: " + string(data) + "\n\n")
 }
 

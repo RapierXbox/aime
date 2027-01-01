@@ -6,6 +6,7 @@ import {
   Download,
   Loader,
   RefreshCw,
+  Sparkles,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -15,6 +16,7 @@ import { useJobStore } from "@/lib/useJobs";
 import { cn } from "@/lib/utils";
 
 const kindIcons: Record<JobKind, LucideIcon> = {
+  Agent: Sparkles,
   Sync: RefreshCw,
   Backfill: Download,
 };

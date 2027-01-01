@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/rapierxbox/aime/backend/internal/config"
+	"github.com/rapierxbox/aime/backend/internal/llm"
 	"github.com/rapierxbox/aime/backend/internal/llm/llmtest"
 	"github.com/rapierxbox/aime/backend/internal/store"
 	"github.com/rapierxbox/aime/backend/internal/testdb"
@@ -182,12 +185,16 @@ func TestChatIsOffByDefault(t *testing.T) {
 
 func TestModels(t *testing.T) {
 	answer := llmtest.Always(llmtest.Answer{})
-	a := newTestAPI(t, withLLM(llmtest.Anthropic(t, answer), llmtest.OpenAI(t, answer), nil))
+	a := newTestAPI(t, withLLM(llmtest.Anthropic(t, answer), llmtest.OpenAI(t, answer), func(l *config.LLM) {
+		m := l.Models["standard"]
+		m.NoTools = true
+		l.Models["standard"] = m
+	}))
 	res := a.want(200, "GET", "/v1/models", a.signUp().token, nil)
 	raw, _ := json.Marshal(res)
 	want := `{"max_body_bytes":16384,"models":[` +
-		`{"context_tokens":10000,"external":false,"max_tokens":100,"microcredits_per_million_tokens":{"cache_read":100000,"cache_write":1000000,"input":1000000,"output":10000000},"model":"small"},` +
-		`{"context_tokens":10000,"external":true,"max_tokens":100,"microcredits_per_million_tokens":{"cache_read":100000,"cache_write":1000000,"input":1000000,"output":10000000},"model":"standard"}]}`
+		`{"context_tokens":10000,"external":false,"max_tokens":100,"microcredits_per_million_tokens":{"cache_read":100000,"cache_write":1000000,"input":1000000,"output":10000000},"model":"small","tools":true},` +
+		`{"context_tokens":10000,"external":true,"max_tokens":100,"microcredits_per_million_tokens":{"cache_read":100000,"cache_write":1000000,"input":1000000,"output":10000000},"model":"standard","tools":false}]}`
 	if string(raw) != want {
 		t.Errorf("got  %s\nwant %s", raw, want)
 	}
@@ -229,6 +236,231 @@ func TestChat(t *testing.T) {
 		t.Errorf("usage is %s", got)
 	}
 	a.checkChat()
+}
+
+// secondStep is a conversation in the middle of the work of an agent
+func secondStep(model string, stream bool) obj {
+	return obj{
+		"model": model, "system": "be nice", "stream": stream,
+		"tools": []obj{{"name": "read_mail", "description": "reads a mail", "input_schema": obj{"type": "object"}}},
+		"messages": []obj{
+			{"role": "user", "content": secretAsk},
+			{"role": "assistant", "content": []obj{
+				{"type": "thinking", "text": "", "signature": llmtest.Signature},
+				{"type": "text", "text": "let me look"},
+				{"type": "tool_call", "id": "call_1", "name": "read_mail", "input": obj{"id": secretAsk}},
+			}},
+			{"role": "user", "content": []obj{{"type": "tool_result", "id": "call_1", "content": "Grüße"}}},
+		},
+	}
+}
+
+func TestChatWithTools(t *testing.T) {
+	answer := llmtest.Always(llmtest.Answer{
+		Reasoning: []string{"Grüße"}, Text: []string{"one ", "more"}, Input: 30, Output: 7,
+		Calls: []llmtest.ToolCall{{ID: "call_2", Name: "read_mail", Input: `{"id":"Grüße"}`}},
+	})
+	anthropic, openai := llmtest.Anthropic(t, answer), llmtest.OpenAI(t, answer)
+	a := newTestAPI(t, withLLM(anthropic, openai, nil))
+	d := a.signUp()
+	thinking := obj{"type": "thinking", "text": "Grüße", "signature": llmtest.Signature}
+	call := obj{"type": "tool_call", "id": "call_2", "name": "read_mail", "input": obj{"id": "Grüße"}}
+	for _, model := range []string{"standard", "small"} {
+		content := []obj{thinking, {"type": "text", "text": "one more"}, call}
+		names := "thinking block text text tool_start block done"
+		if model == "small" {
+			content, names = content[1:], "thinking text text tool_start block done"
+		}
+		res := a.want(200, "POST", "/v1/chat", d.token, secondStep(model, false))
+		if want := (obj{"role": "assistant", "content": content}); asJSON(res["message"]) != asJSON(want) || res["stop_reason"] != "tool_use" {
+			t.Errorf("got  %s\nwant %s", asJSON(res), asJSON(want))
+		}
+
+		_, events := a.chat(t.Context(), d.token, secondStep(model, true))
+		var got []string
+		for _, ev := range events {
+			got = append(got, ev.name)
+		}
+		if strings.Join(got, " ") != names || last(events).data["stop_reason"] != "tool_use" {
+			t.Fatalf("got %v", events)
+		}
+		start, block := events[len(events)-3], events[len(events)-2]
+		if asJSON(start.data) != `{"id":"call_2","name":"read_mail"}` || asJSON(block.data) != asJSON(call) {
+			t.Errorf("got %v, %v", start, block)
+		}
+	}
+	if b := a.balance(d.account); b != 1_000_000-4*100 {
+		t.Errorf("the balance is %d", b)
+	}
+	a.checkChat()
+}
+
+func TestBrokenToolCallIsBooked(t *testing.T) {
+	answer := llmtest.Always(llmtest.Answer{Calls: []llmtest.ToolCall{{ID: "call_2", Name: "read_mail", Input: `["Grüße"]`}}, Input: 30, Output: 7})
+	a := newTestAPI(t, withLLM(llmtest.Anthropic(t, answer), llmtest.OpenAI(t, answer), nil))
+	d := a.signUp()
+	for _, model := range []string{"standard", "small"} {
+		if status, res := a.do("POST", "/v1/chat", d.token, secondStep(model, false)); status != 502 || res["usage"] == nil {
+			t.Errorf("%s: got %d %v", model, status, res)
+		}
+	}
+	if b := a.balance(d.account); b != 1_000_000-2*100 {
+		t.Errorf("the balance is %d", b)
+	}
+	a.checkChat()
+}
+
+func TestToolRequests(t *testing.T) {
+	user := `{"role": "user", "content": "a"}`
+	tool := `{"name": "read_mail", "input_schema": {}}`
+	call := func(id string) string { return `{"type": "tool_call", "id": "` + id + `", "name": "x", "input": {}}` }
+	result := func(id string) string { return `{"type": "tool_result", "id": "` + id + `", "content": "secret"}` }
+	text := `{"type": "text", "text": "secret"}`
+	thinking := `{"type": "thinking", "text": "", "signature": "c2ln"}`
+	says := func(role string, blocks ...string) string {
+		return `{"role": "` + role + `", "content": [` + strings.Join(blocks, ",") + `]}`
+	}
+	talk := func(messages ...string) string { return `"messages": [` + strings.Join(messages, ",") + `]` }
+	tools := func(tools ...string) string {
+		return `"tools": [` + strings.Join(tools, ",") + `], ` + talk(user)
+	}
+	var many []string
+	for i := range 65 {
+		many = append(many, fmt.Sprintf(`{"name": "t%d", "input_schema": {}}`, i))
+	}
+	const (
+		turns    = "user and assistant must take turns, starting with user"
+		noCall   = "a tool result has no call in the message before"
+		noResult = "every tool call needs a result in the next message"
+		badCall  = "a tool call needs an id, a name and a json object as input"
+		badName  = "the name of a tool must be 1..64 letters, digits, _ or -"
+		schema   = "the input_schema of a tool must be a json object"
+		notUser  = "thinking and tool calls are only for the assistant"
+		unsigned = "thinking must be sent back as it was received"
+	)
+	for name, tc := range map[string]struct{ body, problem string }{
+		"tools":                  {tools(tool), ""},
+		"64 tools":               {tools(many[:64]...), ""},
+		"text as a list":         {talk(says("user", text, text)), ""},
+		"results in any order":   {talk(user, says("assistant", thinking, text, call("1"), call("2")), says("user", result("2"), result("1"), text)), ""},
+		"the same id later":      {talk(user, says("assistant", call("1")), says("user", result("1")), says("assistant", call("1")), says("user", result("1"))), ""},
+		"only thinking":          {talk(user, says("assistant", thinking), user), ""},
+		"a blank text between":   {talk(user, says("assistant", `{"type": "text", "text": "\n\n"}`, call("1")), says("user", result("1"))), ""},
+		"65 tools":               {tools(many...), "more than 64 tools"},
+		"same name twice":        {tools(tool, tool), "two tools have the same name"},
+		"no name":                {tools(`{"input_schema": {}}`), badName},
+		"bad name":               {tools(`{"name": "read mail", "input_schema": {}}`), badName},
+		"line break in the name": {tools(`{"name": "read_mail\n", "input_schema": {}}`), badName},
+		"long name":              {tools(`{"name": "` + strings.Repeat("a", 65) + `", "input_schema": {}}`), badName},
+		"no schema":              {tools(`{"name": "read_mail"}`), schema},
+		"null as schema":         {tools(`{"name": "read_mail", "input_schema": null}`), schema},
+		"list as schema":         {tools(`{"name": "read_mail", "input_schema": [{}]}`), schema},
+		"unknown field of tool":  {tools(`{"name": "read_mail", "input_schema": {}, "strict": true}`), "invalid json"},
+		"unknown field of block": {talk(says("user", `{"type": "text", "text": "a", "cache": 1}`)), "invalid json"},
+		"content is a number":    {talk(`{"role": "user", "content": 5}`), "invalid json"},
+		"content is an object":   {talk(`{"role": "user", "content": ` + text + `}`), "invalid json"},
+		"content is null":        {talk(`{"role": "user", "content": null}`), "a message is empty"},
+		"no blocks":              {talk(says("user")), "a message is empty"},
+		"only blank blocks":      {talk(says("user", `{"type": "text", "text": " "}`)), "a message is empty"},
+		"unknown type":           {talk(says("user", `{"type": "image", "data": "secret"}`)), "unknown type of content"},
+		"thinking user":          {talk(says("user", thinking)), notUser},
+		"calling user":           {talk(says("user", call("1"))), notUser},
+		"result from assistant":  {talk(user, says("assistant", result("1")), user), "tool results are only for the user"},
+		"unsigned thinking":      {talk(user, says("assistant", `{"type": "thinking", "text": "secret"}`), user), unsigned},
+		"empty redacted":         {talk(user, says("assistant", `{"type": "redacted_thinking"}`), user), unsigned},
+		"call without id":        {talk(user, says("assistant", call("")), user), badCall},
+		"call without input":     {talk(user, says("assistant", `{"type": "tool_call", "id": "1", "name": "x"}`), says("user", result("1"))), badCall},
+		"call with a list":       {talk(user, says("assistant", `{"type": "tool_call", "id": "1", "name": "x", "input": ["secret"]}`), says("user", result("1"))), badCall},
+		"same id twice":          {talk(user, says("assistant", call("1"), call("1")), says("user", result("1"))), "two tool calls have the same id"},
+		"no result":              {talk(user, says("assistant", call("1")), user), noResult},
+		"one result is missing":  {talk(user, says("assistant", call("1"), call("2")), says("user", result("1"), text)), noResult},
+		"result twice":           {talk(user, says("assistant", call("1")), says("user", result("1"), result("1"))), noCall},
+		"result without call":    {talk(says("user", result("1"))), noCall},
+		"result much later":      {talk(user, says("assistant", call("1")), says("user", result("1")), says("assistant", text), says("user", result("1"))), noCall},
+		"text before the result": {talk(user, says("assistant", call("1")), says("user", text, result("1"))), "tool results must come before the text"},
+		"ends with a call":       {talk(user, says("assistant", call("1"))), "the last message must be from user"},
+		"two users":              {talk(user, says("user", text)), turns},
+	} {
+		if problem := chatProblem(t, tc.body, &llm.Model{LLMModel: config.LLMModel{MaxTokens: 100}}); problem != tc.problem {
+			t.Errorf("%s: got %q, want %q", name, problem, tc.problem)
+		}
+	}
+	noTools := &llm.Model{LLMModel: config.LLMModel{MaxTokens: 100, NoTools: true}}
+	if problem := chatProblem(t, tools(tool), noTools); problem != "this model cannot use tools" {
+		t.Errorf("got %q", problem)
+	}
+	if problem := chatProblem(t, tools(), noTools); problem != "" {
+		t.Errorf("no tools: got %q", problem)
+	}
+}
+
+// chatProblem reads and checks a request like the server does, without the rest of it
+func chatProblem(t *testing.T, fields string, m *llm.Model) string {
+	t.Helper()
+	logs := &logBuffer{}
+	s := &Server{Log: slog.New(slog.NewTextHandler(logs, nil))}
+	w := httptest.NewRecorder()
+	var body chatReq
+	err := s.decodeJSONLimit(w, httptest.NewRequest("POST", "/v1/chat", strings.NewReader("{"+fields+"}")), &body, 1<<20)
+	if strings.Contains(logs.String(), "secret") {
+		t.Errorf("the content is in the log: %s", logs)
+	}
+	if err != nil {
+		var res map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &res)
+		return res["error"]
+	}
+	_, problem := body.toLLM(m)
+	return problem
+}
+
+func TestAnswerShapes(t *testing.T) {
+	signed := &llm.Block{Type: llm.BlockThinking, Signature: "c2ln"}
+	call := &llm.Block{Type: llm.BlockToolCall, ID: "1", Name: "x", Input: json.RawMessage(`{"b": 1, "a": "<"}`)}
+	thought := []llm.Piece{{Thinking: "hm"}, {Block: signed}, {Text: "one "}, {Text: "more"}}
+	called := append(thought[:4:4], llm.Piece{Start: &llm.ToolStart{ID: "1", Name: "x"}}, llm.Piece{Block: call}, llm.Piece{Text: "end"})
+
+	const plain, list = `"messages": [{"role": "user", "content": "a"}]`, `"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}]}]`
+	const text = `event: text|data: {"text":"one "}||event: text|data: {"text":"more"}||`
+	for name, tc := range map[string]struct {
+		request         string
+		pieces          []llm.Piece
+		content, events string
+	}{
+		"plain text as ever": {plain, thought, `"one more"`, text},
+		"only text":          {list, thought[2:], `"one more"`, text},
+		"with thinking": {
+			list, thought, `[{"signature":"c2ln","text":"","type":"thinking"},{"text":"one more","type":"text"}]`,
+			`event: thinking|data: {"text":"hm"}||event: block|data: {"signature":"c2ln","text":"","type":"thinking"}||` + text,
+		},
+		"with a call": {
+			`"tools": [{"name": "x", "input_schema": {}}], ` + plain, called[2:],
+			`[{"text":"one more","type":"text"},{"id":"1","input":{"b":1,"a":"\u003c"},"name":"x","type":"tool_call"},{"text":"end","type":"text"}]`,
+			text + `event: tool_start|data: {"id":"1","name":"x"}||event: block|data: {"id":"1","input":{"b":1,"a":"\u003c"},"name":"x","type":"tool_call"}||event: text|data: {"text":"end"}||`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var body chatReq
+			if err := json.Unmarshal([]byte("{"+tc.request+"}"), &body); err != nil {
+				t.Fatal(err)
+			}
+			answer := func(stream bool) string {
+				w := httptest.NewRecorder()
+				c := &chatWriter{w: w, rc: http.NewResponseController(w), stream: stream, blocks: body.usesBlocks(), until: time.Now().Add(time.Minute)}
+				for _, p := range tc.pieces {
+					c.piece(p)
+				}
+				c.done(chatRes{})
+				return w.Body.String()
+			}
+			if got := answer(false); !strings.Contains(got, `"message":{"role":"assistant","content":`+tc.content+`}`) {
+				t.Errorf("got  %s\nwant %s", got, tc.content)
+			}
+			if got, _, _ := strings.Cut(strings.ReplaceAll(answer(true), "\n", "|"), "event: done"); got != tc.events {
+				t.Errorf("got  %s\nwant %s", got, tc.events)
+			}
+		})
+	}
 }
 
 func asJSON(v any) string {

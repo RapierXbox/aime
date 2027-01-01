@@ -119,8 +119,8 @@ const DeleteAccount: React.FC = () => {
 };
 
 const SecuritySection: React.FC = () => (
-  <section className="flex flex-col gap-2 w-full">
-    <span className="text-2xl font-heading">Security</span>
+  <section className="flex w-full flex-col gap-3">
+    <h1 className="mb-3 font-heading text-2xl font-medium">Security</h1>
     <AimeGate>
       <div className="flex flex-col gap-8">
         <ChangePassword />

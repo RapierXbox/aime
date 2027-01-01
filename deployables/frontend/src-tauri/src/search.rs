@@ -27,7 +27,7 @@ mod index;
 mod store;
 #[cfg(test)]
 mod tests;
-mod text;
+pub mod text;
 
 /// Mails that are shown
 const RESULTS: usize = 30;

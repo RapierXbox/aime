@@ -15,7 +15,7 @@ use reqwest::{
     header::{HeaderMap, HeaderValue},
     Method, Response, StatusCode,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -332,6 +332,18 @@ impl AimeClient {
             return Err(AimeError::BadResponse);
         }
         Ok(embeddings)
+    }
+
+    /// What `GET /v1/models` answers
+    pub async fn chat_models<T: DeserializeOwned>(&self) -> Result<T> {
+        Ok(json(self.authed(Method::GET, "/v1/models", None).await?).await?)
+    }
+
+    /// The events of an answer as they come
+    pub async fn chat(&self, body: &Value) -> Result<Response> {
+        let api = &self.api;
+        self.with_session(|session| async move { api.stream("/v1/chat", &session, body).await })
+            .await
     }
 
     pub async fn backups(&self) -> Result<ServerBackups> {

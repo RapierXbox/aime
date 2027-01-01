@@ -5,6 +5,7 @@ import React, { useEffect, useState } from "react";
 import { markReadAfterDelay } from "@/lib/readState";
 import { useNavigationStore } from "@/lib/NavigationStore";
 import { emailError } from "@/lib/drafts";
+import { mentionMail, mentionOf } from "@/lib/composer";
 import { Button } from "@/components/ui/button";
 import DOMPurify from "dompurify";
 import { DevOnly } from "@/components/dev/DevOnly";
@@ -14,7 +15,7 @@ import {
   senderAddress,
   sentDate,
 } from "@/lib/mailFormat";
-import { ChevronDown, Forward, Reply, ReplyAll, X } from "lucide-react";
+import { ChevronDown, Forward, MessageSquarePlus, Reply, ReplyAll, X } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -193,8 +194,12 @@ export const EmailBodyFrame: React.FC<{ html: string; fit?: boolean; from?: stri
           watchLinks(doc);
           if (!fit) return;
           const root = doc.documentElement;
-          // re-fit when a width change reflows the content
-          new ResizeObserver(() => { frame.style.height = `${root.offsetHeight}px`; }).observe(root);
+          // re-fit when a width change reflows the content. The scroll height has what sticks out of a box
+          // as well, but is never smaller than the frame
+          new ResizeObserver(() => {
+            frame.style.height = "0";
+            frame.style.height = `${Math.max(root.offsetHeight, root.scrollHeight)}px`;
+          }).observe(root);
         }}
       />
     </div>
@@ -250,7 +255,7 @@ export const MessageView: React.FC<{ accountId: string; message: Message }> =
     return (
       <div className="min-w-0 h-full flex flex-col">
         <MessageViewHeader message={q.data ?? message} accountId={accountId} />
-        <ReplyActions key={msgId} accountId={accountId} messageId={msgId} />
+        <ReplyActions key={msgId} accountId={accountId} message={message} />
 
         {/* wide email HTML scrolls here, so the header stays put */}
         <div className="p-4 pt-4 flex-1 min-h-0 overflow-auto">
@@ -287,7 +292,8 @@ const DevEmailHeader: React.FC<{ message: Message }> = ({ message }) => {
     {JSON.stringify(message, null, 2)}
   </pre >);
 };
-function ReplyActions({ accountId, messageId }: { accountId: string; messageId: string | null }) {
+function ReplyActions({ accountId, message }: { accountId: string; message: Message }) {
+  const messageId = message.provider_msg_id;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // zero-height row: the pill straddles the header/body border
@@ -299,6 +305,7 @@ function ReplyActions({ accountId, messageId }: { accountId: string; messageId: 
           const label = mode === "ReplyAll" ? "Reply all" : mode;
           return <Button key={mode} className="rounded-none" variant="ghost" size="icon-sm" aria-label={label} title={label} disabled={busy || !messageId} onClick={() => { setBusy(true); setError(null); void useNavigationStore.getState().compose(accountId, mode, messageId).catch((e) => setError(emailError(e))).finally(() => setBusy(false)); }}><Icon /></Button>;
         })}
+        <Button className="rounded-none text-ai" variant="ghost" size="sm" aria-label="Ask about this mail" title="Ask about this mail" disabled={!messageId} onClick={() => mentionMail(mentionOf(accountId, message))}><MessageSquarePlus />Ask</Button>
       </div>
       {error && <p role="alert" className="text-sm text-destructive bg-background px-2">{error}</p>}
     </div>
