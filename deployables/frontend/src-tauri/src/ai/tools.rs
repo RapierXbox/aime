@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use schemars::{generate::SchemaSettings, transform::RecursiveTransform, JsonSchema, Schema};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
@@ -135,19 +136,25 @@ pub enum Action {
     SendDraft(OneDraft),
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+// The model reads these structs as json schema, with the doc comments as descriptions.
+// `extend("required")` asks for more than is needed to read the input.
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct ListMail {
     mailbox: MailboxName,
     #[serde(default)]
     unread_only: bool,
+    /// 20 if left out
+    #[schemars(range(min = 1, max = MAX_LISTED))]
     limit: Option<usize>,
+    /// How many of the newest to leave out, to list older ones
     #[serde(default)]
     skip: usize,
-    /// address of one account
+    /// Address of one account of the user, all if left out
     account: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum MailboxName {
     Inbox,
@@ -157,43 +164,48 @@ enum MailboxName {
     Spam,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct ReadMail {
     mails: Vec<MailId>,
     #[serde(default)]
     whole_thread: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct ShowMails {
     mails: Vec<ShownMail>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[schemars(extend("required" = ["mail", "note"]))]
 struct ShownMail {
     mail: MailId,
+    /// Why it is in the list, a few words
     #[serde(default)]
     note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct SuggestDirections {
     directions: Vec<Suggested>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[schemars(extend("required" = ["title", "detail"]))]
 struct Suggested {
+    /// A few words
     title: String,
+    /// One short sentence
     #[serde(default)]
     detail: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct OneDraft {
     draft: DraftId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum DraftKind {
     New,
@@ -202,45 +214,53 @@ enum DraftKind {
     Forward,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[schemars(extend("required" = ["kind", "body"]))]
 pub struct CreateDraft {
     kind: DraftKind,
+    /// Id of the mail to answer or forward, like "m3"
     mail: Option<MailId>,
+    /// Address of the account a new mail is sent from
     account: Option<String>,
     #[serde(flatten)]
     text: DraftText,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct EditDraft {
     draft: DraftId,
     #[serde(flatten)]
     text: DraftText,
 }
 
-/// Plain text only. Html in a draft can load a picture from anywhere, and that tells the other side
-/// what is in the address of the picture.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+// Plain text only. Html in a draft can load a picture from anywhere, and that tells the other side
+// what is in the address of the picture.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 struct DraftText {
+    /// Comma separated, like: Jane Doe <jane@example.com>, bob@example.com
     to: Option<String>,
+    /// Comma separated, like: Jane Doe <jane@example.com>, bob@example.com
     cc: Option<String>,
+    /// Comma separated, like: Jane Doe <jane@example.com>, bob@example.com
     bcc: Option<String>,
+    /// A reply already has one
     subject: Option<String>,
+    /// Plain text without the quoted mail
     body: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct MarkRead {
     mails: Vec<MailId>,
     read: bool,
 }
 
-/// `m3`
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct MailId(u32);
-/// `d1`
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct DraftId(u32);
+/// Id like "m3"
+#[derive(Debug, Clone, Copy, PartialEq, JsonSchema)]
+struct MailId(#[schemars(with = "String")] u32);
+/// Id like "d1"
+#[derive(Debug, Clone, Copy, PartialEq, JsonSchema)]
+struct DraftId(#[schemars(with = "String")] u32);
 
 fn numbered<'de, D: Deserializer<'de>>(
     deserializer: D,
@@ -275,107 +295,80 @@ impl<'de> Deserialize<'de> for DraftId {
     }
 }
 
+/// Plain enough for every provider and small models: no null for what can be left out, no `$ref`
+fn schema_of<T: JsonSchema>() -> Value {
+    fn simplify(schema: &mut Schema) {
+        let kind = match schema.get("type").and_then(Value::as_array) {
+            Some(kinds) => kinds.iter().find(|it| *it != "null").cloned(),
+            None => None,
+        };
+        if let Some(kind) = kind {
+            schema.insert("type".into(), kind);
+        }
+        for key in ["title", "default", "format"] {
+            schema.remove(key);
+        }
+        if schema.get("properties").is_some() {
+            schema.insert("additionalProperties".into(), false.into());
+        }
+    }
+    SchemaSettings::draft2020_12()
+        .with(|it| {
+            it.meta_schema = None;
+            it.inline_subschemas = true;
+        })
+        .with_transform(RecursiveTransform(simplify))
+        .into_generator()
+        .into_root_schema_for::<T>()
+        .to_value()
+}
+
 /// The same for every chat and mode. Providers check that the tools of a chat do not change, so what a
 /// mode forbids is refused when it is called.
 pub fn specs() -> Vec<ToolSpec> {
-    let object = |properties: Value, required: &[&str]| json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false });
-    let text = |description: &str| json!({ "type": "string", "description": description });
-    let mail_ids =
-        json!({ "type": "array", "items": { "type": "string" }, "description": "Ids like \"m3\"" });
-    let addresses = "Comma separated, like: Jane Doe <jane@example.com>, bob@example.com";
-    let tool = |name, description, schema| ToolSpec {
-        name,
-        description,
-        schema,
-    };
+    fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> ToolSpec {
+        ToolSpec {
+            name,
+            description,
+            schema: schema_of::<T>(),
+        }
+    }
     vec![
-        tool(
+        tool::<ListMail>(
             "list_mail",
             "Lists the newest mails of a mailbox with id, date, sender, subject and the first words. Use read_mail for their text.",
-            object(
-                json!({
-                    "mailbox": { "type": "string", "enum": ["inbox", "sent", "starred", "trash", "spam"] },
-                    "unread_only": { "type": "boolean" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LISTED, "description": "20 if left out" },
-                    "skip": { "type": "integer", "minimum": 0, "description": "How many of the newest to leave out, to list older ones" },
-                    "account": text("Address of one account of the user, all if left out"),
-                }),
-                &["mailbox"],
-            ),
         ),
-        tool(
+        tool::<ReadMail>(
             "read_mail",
             "Reads the text of up to 10 mails. With whole_thread also all other mails of the same conversations.",
-            object(json!({ "mails": mail_ids, "whole_thread": { "type": "boolean" } }), &["mails"]),
         ),
-        tool(
+        tool::<ShowMails>(
             "show_mails",
             "Shows mails as cards the user can open. For answers that are a list of mails, instead of writing the list as text.",
-            object(
-                json!({ "mails": { "type": "array", "items": object(
-                    json!({ "mail": text("Id like \"m3\""), "note": text("Why it is in the list, a few words") }),
-                    &["mail", "note"],
-                ) } }),
-                &["mails"],
-            ),
         ),
-        tool(
+        tool::<SuggestDirections>(
             "suggest_directions",
             "Shows 2 to 4 different ways to go on, for example how to answer a mail, when it is not clear what the user wants. End your turn after it, they pick one or write something else.",
-            object(
-                json!({ "directions": { "type": "array", "items": object(
-                    json!({ "title": text("A few words"), "detail": text("One short sentence") }),
-                    &["title", "detail"],
-                ) } }),
-                &["directions"],
-            ),
         ),
-        tool(
+        tool::<OneDraft>(
             "read_draft",
             "Reads a draft of this chat as it is now, with the changes of the user.",
-            object(json!({ "draft": text("Id like \"d1\"") }), &["draft"]),
         ),
-        tool(
+        tool::<CreateDraft>(
             "create_draft",
             "Writes a draft and shows it to the user as a card. Nothing is sent. A reply gets its recipients, subject and quote from the mail it answers, so leave those out.",
-            object(
-                json!({
-                    "kind": { "type": "string", "enum": ["new", "reply", "reply_all", "forward"] },
-                    "mail": text("Id of the mail to answer or forward, like \"m3\""),
-                    "account": text("Address of the account a new mail is sent from"),
-                    "to": text(addresses),
-                    "cc": text(addresses),
-                    "bcc": text(addresses),
-                    "subject": text("Only for new mails"),
-                    "body": text("Plain text without the quoted mail"),
-                }),
-                &["kind", "body"],
-            ),
         ),
-        tool(
+        tool::<EditDraft>(
             "edit_draft",
             "Changes a draft of this chat. Fields that are left out stay as they are, body replaces all of the text.",
-            object(
-                json!({
-                    "draft": text("Id like \"d1\""),
-                    "to": text(addresses),
-                    "cc": text(addresses),
-                    "bcc": text(addresses),
-                    "subject": text(""),
-                    "body": text("Plain text without the quoted mail"),
-                }),
-                &["draft"],
-            ),
         ),
-        tool(
+        tool::<MarkRead>(
             "mark_read",
             "Marks mails as read or unread. Only when the user asks for it.",
-            object(json!({ "mails": mail_ids, "read": { "type": "boolean" } }), &["mails", "read"]),
         ),
-        tool(
+        tool::<OneDraft>(
             "send_draft",
             "Sends a draft of this chat. The user is shown the whole mail and has to agree first. Only when they ask to send it.",
-            object(json!({ "draft": text("Id like \"d1\"") }), &["draft"]),
         ),
     ]
 }
@@ -1130,6 +1123,17 @@ mod tests {
             "boolean" => json!(true),
             other => panic!("no example for {other}"),
         }
+    }
+
+    #[test]
+    fn asks_for_more_than_it_needs() {
+        let (shown, suggested) = (schema_of::<ShownMail>(), schema_of::<Suggested>());
+        assert_eq!(shown["required"], json!(["mail", "note"]));
+        assert_eq!(suggested["required"], json!(["title", "detail"]));
+        let create = schema_of::<CreateDraft>();
+        assert_eq!(create["required"], json!(["kind", "body"]));
+        assert_eq!(create["properties"]["mail"]["type"], "string");
+        assert_eq!(create["additionalProperties"], false);
     }
 
     #[test]
