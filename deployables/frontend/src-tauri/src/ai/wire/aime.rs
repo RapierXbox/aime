@@ -1,5 +1,7 @@
 //! The proxy of the aime backend (deployables/backend/internal/httpapi/chat.go), paid with credits
 
+use std::{collections::HashMap, sync::Mutex};
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -9,7 +11,7 @@ use super::{
 };
 use crate::{
     ai::{provider::Model, AiError},
-    aime::client::AimeClient,
+    aime::{client::AimeClient, AimeError},
 };
 
 /// The credits for all of it have to be there before the model starts
@@ -28,13 +30,37 @@ struct Listed {
     tools: bool,
 }
 
-async fn listed(client: &AimeClient) -> Result<Vec<Listed>> {
-    let models: Models = client.chat_models().await?;
-    Ok(models.models)
+/// How much each model may write, so that not every call has to ask for it first
+#[derive(Default)]
+pub struct Limits(Mutex<HashMap<String, u32>>);
+
+impl Limits {
+    async fn of(&self, client: &AimeClient, model: &str) -> Result<u32> {
+        let known = self.0.lock().unwrap().get(model).copied();
+        if let Some(limit) = known {
+            return Ok(limit);
+        }
+        listed(client, self).await?;
+        let known = self.0.lock().unwrap().get(model).copied();
+        known.ok_or(AiError::ModelNotFound)
+    }
+
+    fn forget(&self) {
+        self.0.lock().unwrap().clear();
+    }
 }
 
-pub async fn models(client: &AimeClient) -> Result<Vec<Model>> {
-    let listed = listed(client).await?.into_iter().map(|it| Model {
+async fn listed(client: &AimeClient, limits: &Limits) -> Result<Vec<Listed>> {
+    let Models { models } = client.chat_models().await?;
+    *limits.0.lock().unwrap() = models
+        .iter()
+        .map(|it| (it.model.clone(), it.max_tokens))
+        .collect();
+    Ok(models)
+}
+
+pub async fn models(client: &AimeClient, limits: &Limits) -> Result<Vec<Model>> {
+    let listed = listed(client, limits).await?.into_iter().map(|it| Model {
         name: it.model.clone(),
         id: it.model,
         tools: it.tools,
@@ -44,16 +70,23 @@ pub async fn models(client: &AimeClient) -> Result<Vec<Model>> {
     Ok(listed.collect())
 }
 
-pub async fn chat(client: &AimeClient, request: &Request<'_>, out: &mut Out<'_>) -> Result<()> {
-    let listed = listed(client).await?;
-    let model = listed
-        .iter()
-        .find(|it| it.model == request.model)
-        .ok_or(AiError::ModelNotFound)?;
-    let body = body(request, model.max_tokens.min(MAX_TOKENS));
+pub async fn chat(
+    client: &AimeClient,
+    limits: &Limits,
+    request: &Request<'_>,
+    out: &mut Out<'_>,
+) -> Result<()> {
+    let limit = limits.of(client, request.model).await?;
+    let body = body(request, limit.min(MAX_TOKENS));
     let response = tokio::time::timeout(SILENT_AFTER, client.chat(&body))
         .await
-        .map_err(|_| AiError::Unreachable)??;
+        .map_err(|_| AiError::Unreachable)?
+        .inspect_err(|e| {
+            // the models of the server can have changed, the next try asks again
+            if matches!(e, AimeError::Rejected { .. }) {
+                limits.forget();
+            }
+        })?;
     read(Events::new(response), out).await
 }
 
@@ -146,8 +179,75 @@ async fn read(mut events: Events, out: &mut Out<'_>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use axum::{
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+        Json, Router,
+    };
+
     use super::*;
-    use crate::ai::wire::tests::{answer, collect, conversation};
+    use crate::{
+        ai::wire::tests::{answer, collect, conversation},
+        aime::tests::client_of,
+    };
+
+    #[tokio::test]
+    async fn limits_are_asked_for_once_and_again_after_a_refusal() {
+        /// The limit of the server now, how often it was asked for, and what the calls wanted
+        #[derive(Default)]
+        struct Server {
+            limit: u32,
+            listed: u32,
+            wanted: Vec<Value>,
+        }
+        let server = Arc::new(Mutex::new(Server {
+            limit: 100,
+            ..Default::default()
+        }));
+        let (lists, chats) = (server.clone(), server.clone());
+        let list = move || async move {
+            let mut server = lists.lock().unwrap();
+            server.listed += 1;
+            Json(json!({ "models": [{ "model": "model", "max_tokens": server.limit }] }))
+        };
+        let chat_route = move |Json(body): Json<Value>| async move {
+            let mut server = chats.lock().unwrap();
+            let wanted = body["max_tokens"].clone();
+            server.wanted.push(wanted.clone());
+            match wanted.as_u64() > Some(server.limit.into()) {
+                true => {
+                    let error = Json(json!({ "error": "max_tokens must be 1..50" }));
+                    (StatusCode::BAD_REQUEST, error).into_response()
+                }
+                false => "event: done\ndata: {\"stop_reason\":\"end\"}\n\n".into_response(),
+            }
+        };
+        let routes = Router::new()
+            .route("/v1/models", get(list))
+            .route("/v1/chat", post(chat_route));
+        let client = client_of(routes).await;
+        let limits = Limits::default();
+        let ask = || async {
+            let request = conversation(None, None);
+            chat(&client, &limits, &request, &mut |_| {}).await
+        };
+
+        assert_eq!(ask().await, Ok(()));
+        assert_eq!(ask().await, Ok(()));
+        assert_eq!(server.lock().unwrap().listed, 1);
+
+        server.lock().unwrap().limit = 50;
+        assert!(matches!(ask().await, Err(AiError::Provider { .. })));
+        assert_eq!(ask().await, Ok(()));
+        let server = server.lock().unwrap();
+        assert_eq!(
+            (server.listed, &server.wanted[..]),
+            (2, &[100, 100, 100, 50].map(Value::from)[..])
+        );
+    }
 
     #[test]
     fn a_conversation_with_tools_goes_out_as_blocks() {

@@ -104,6 +104,7 @@ pub struct Providers {
     secrets: Secrets,
     pub chatgpt: ChatGpt,
     pub litert: LiteRt,
+    aime_limits: aime::Limits,
 }
 
 /// Keys and logins by the id of the provider
@@ -197,6 +198,7 @@ impl Providers {
             http,
             secrets,
             litert: LiteRt::default(),
+            aime_limits: aime::Limits::default(),
             app,
         }
     }
@@ -397,7 +399,7 @@ impl Providers {
                     ollama::models(http, row.base_url.as_deref().unwrap_or(ollama::URL)).await
                 }
                 ProviderKind::LiteRt => self.litert.models(),
-                ProviderKind::Aime => aime::models(&*self.aime()?).await,
+                ProviderKind::Aime => aime::models(&*self.aime()?, &self.aime_limits).await,
             }
         };
         tokio::time::timeout(Duration::from_secs(30), asked)
@@ -444,7 +446,7 @@ impl Providers {
                 turn.done();
                 stop
             }
-            ProviderKind::Aime => aime::chat(&*self.aime()?, request, out).await,
+            ProviderKind::Aime => aime::chat(&*self.aime()?, &self.aime_limits, request, out).await,
         }
     }
 
