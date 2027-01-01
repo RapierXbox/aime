@@ -1,6 +1,6 @@
 import { commands } from "@/bindings";
 
-export const MARK_READ_DELAY_MS = 3000;
+export const MARK_READ_DELAY_MS = 1000;
 
 // only one message is open at a time, so one slot is enough
 let pending: { msgId: string; timer: number } | null = null;
