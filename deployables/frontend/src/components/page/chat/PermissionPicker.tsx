@@ -25,12 +25,6 @@ const MODES: { mode: PermissionMode; name: string; detail: string }[] = [
     detail:
       "Asks before it changes or sends anything. Drafts are written without asking.",
   },
-  {
-    mode: "Auto",
-    name: "Auto",
-    detail:
-      "A second check by the model allows clear requests that can be undone. Sending always asks, and so do models on this device. The check can be wrong.",
-  },
 ];
 
 /** What the chat may do on its own. An error takes a line of its own in the row it is in. */

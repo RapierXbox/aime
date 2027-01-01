@@ -370,12 +370,13 @@ async fn changes_wait_for_the_user_or_are_refused() {
         ToolState::Denied
     );
 
-    // the check of a model on this device is not trusted, so it asks
+    // Saved Auto chats use Ask while Auto is hidden.
     world.model.calls(&[mark.clone()]);
     world
         .send(Some(&id), "Mark it as read", PermissionMode::Auto)
         .await;
     let chat = world.rested(&id).await;
+    assert_eq!(chat.summary.mode, PermissionMode::Ask);
     assert_eq!(chat.summary.status, ChatStatus::NeedsApproval);
     world.model.says("Fine.");
     world.agent.answer_approval(&id, "c0", false).await.unwrap();

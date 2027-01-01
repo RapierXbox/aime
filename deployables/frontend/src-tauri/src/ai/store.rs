@@ -13,6 +13,14 @@ use crate::{
 
 type Result<T> = std::result::Result<T, AiError>;
 
+// Keep saved chats and tool decisions in sync while Auto is hidden.
+fn effective_mode(mode: PermissionMode) -> PermissionMode {
+    match mode {
+        PermissionMode::Auto => PermissionMode::Ask,
+        other => other,
+    }
+}
+
 #[derive(Clone)]
 pub struct Store(pub DbPool);
 
@@ -87,7 +95,7 @@ impl Store {
                 mails: mails.remove(&it.id).unwrap_or_default(),
                 id: it.id,
                 title: it.title,
-                mode: it.mode,
+                mode: effective_mode(it.mode),
                 status: it.status,
                 open_drafts: it.open_drafts,
                 updated_at: it.updated_at,
@@ -138,7 +146,7 @@ impl Store {
         )
         .fetch_optional(&self.0)
         .await?;
-        mode.ok_or(AiError::ChatNotFound)
+        mode.map(effective_mode).ok_or(AiError::ChatNotFound)
     }
 
     pub async fn set_mode(&self, id: &str, mode: PermissionMode) -> Result<()> {
