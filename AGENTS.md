@@ -22,3 +22,5 @@ Prefer no rounded corners. Panels separated by 1px `border-border` lines, no sha
 ## Code
 Use Functional, Type-First code. Prefer a robust and pretty solution over a hack.
 Only necessary comments.
+SQLx tests dont work in the sandbox.
+Prefer UI features over Text templating.
