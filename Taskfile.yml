@@ -120,12 +120,12 @@ tasks:
   dev:frontend:
     desc: "run the tauri + vite desktop app; menu Dev > Dev Window shows its jobs"
     dir: deployables/frontend
-    cmds: [pnpm tauri dev]
+    cmds: [sh scripts/cargo-sqlx.sh tauri dev]
 
   dev:mock:
     desc: "like dev:frontend, but against the Gmail mock, with its controls in the dev window; uses its own local database"
     dir: deployables/frontend
-    cmds: [pnpm tauri dev --config src-tauri/tauri.mock.conf.json]
+    cmds: [sh scripts/cargo-sqlx.sh tauri dev --config src-tauri/tauri.mock.conf.json]
 
   dev:mock:download-mails:
     desc: "download the Enron mail set for the Gmail mock (423 MB, once)"
