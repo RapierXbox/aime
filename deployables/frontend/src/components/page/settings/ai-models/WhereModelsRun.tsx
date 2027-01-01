@@ -1,3 +1,4 @@
+import { Plus, Server } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ModelStop, Provider } from "@/bindings";
 import {
@@ -7,7 +8,8 @@ import {
   useSaveAiSettings,
 } from "@/lib/models";
 import { qk } from "@/lib/queryKeys";
-import AddProvider from "./AddProvider";
+import { Button } from "@/components/ui/button";
+import ProviderDialog, { FirstProvider } from "./ProviderDialog";
 import AiErrorText from "./AiErrorText";
 import ProviderRow from "./ProviderRow";
 
@@ -52,7 +54,28 @@ export default function WhereModelsRun({
 
   return (
     <div className="flex flex-col gap-3">
-      <span className="text-xl font-heading">Where models run</span>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 font-heading text-lg font-medium">
+          <Server className="size-4" />{" "}
+          {providers.length ? "Providers" : "Add a provider"}
+        </h2>
+        {providers.length > 0 && (
+          <ProviderDialog providers={providers} onSaved={onSaved}>
+            <Button>
+              <Plus /> Add provider
+            </Button>
+          </ProviderDialog>
+        )}
+      </div>
+      {providers.length === 0 && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Choose where to run models for your mail. Local models keep your
+            mail on this device.
+          </p>
+          <FirstProvider onSaved={onSaved} />
+        </>
+      )}
       {providers.length > 0 && (
         <ul className="flex flex-col border-t border-border">
           {providers.map((provider) => (
@@ -66,7 +89,6 @@ export default function WhereModelsRun({
         </ul>
       )}
       <AiErrorText error={finish.error} />
-      <AddProvider providers={providers} onSaved={onSaved} />
     </div>
   );
 }

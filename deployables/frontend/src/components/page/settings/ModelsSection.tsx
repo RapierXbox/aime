@@ -1,3 +1,4 @@
+import { SlidersHorizontal } from "lucide-react";
 import type { AiSettings, Provider } from "@/bindings";
 import ModelMenu from "@/components/ModelMenu";
 import { Button } from "@/components/ui/button";
@@ -19,18 +20,18 @@ const NewChats: React.FC<{ saved: AiSettings; providers: Provider[] }> = ({
 }) => {
   const { settings, change, error } = useStops(saved);
 
-  if (providers.length === 0)
-    return (
-      <p className="text-sm text-muted-foreground">
-        To chat about your mail, choose where the model for it runs.
-      </p>
-    );
   return (
-    <>
-      <p className="text-sm text-muted-foreground">
-        The slider that every chat has. New chats start at the stop with the
-        ring.
-      </p>
+    <div className="flex flex-col gap-5">
+      <div className="space-y-1.5">
+        <h2 className="flex items-center gap-2 font-heading text-lg font-medium">
+          <SlidersHorizontal className="size-4" /> Chat slider
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          {settings.stops.length
+            ? "Select a stop to edit its model. The ring marks the default for new chats."
+            : "Choose the first model for new chats."}
+        </p>
+      </div>
       {settings.stops.length > 0 ? (
         <StopSlider
           settings={settings}
@@ -38,35 +39,31 @@ const NewChats: React.FC<{ saved: AiSettings; providers: Provider[] }> = ({
           onChange={change}
         />
       ) : (
-        <div className="flex flex-col gap-3">
-          <span className="text-sm">Choose the first model.</span>
-          <div className="border border-border">
-            <ModelMenu
-              providers={providers}
-              stops={[]}
-              current={null}
-              className="max-h-55"
-              onPick={(provider, model) =>
-                change({
-                  stops: [
-                    {
-                      provider: provider.id,
-                      model: model.id,
-                      name: model.name,
-                      effort: startEffort(model),
-                      color: STOP_COLORS[0],
-                    },
-                  ],
-                  start: 0,
-                })
-              }
-            />
-          </div>
+        <div className="border border-border">
+          <ModelMenu
+            providers={providers}
+            stops={[]}
+            current={null}
+            className="max-h-55"
+            onPick={(provider, model) =>
+              change({
+                stops: [
+                  {
+                    provider: provider.id,
+                    model: model.id,
+                    name: model.name,
+                    effort: startEffort(model),
+                    color: STOP_COLORS[0],
+                  },
+                ],
+                start: 0,
+              })
+            }
+          />
         </div>
       )}
       <AiErrorText error={error} />
-      <div className="mt-2 border-t border-border" />
-    </>
+    </div>
   );
 };
 
@@ -76,15 +73,17 @@ const ModelsSection: React.FC = () => {
   const failed = [providers, settings].filter((it) => it.error);
 
   return (
-    <section className="flex w-full flex-col gap-3 [&_button]:rounded-none [&_input]:rounded-none">
-      <span className="text-2xl font-heading">Models</span>
+    <section className="flex w-full flex-col gap-6 [&_button]:rounded-none [&_input]:rounded-none">
+      <h1 className="font-heading text-2xl font-medium">Models</h1>
       {providers.data && settings.data ? (
         <>
-          <NewChats saved={settings.data} providers={providers.data} />
           <WhereModelsRun
             providers={providers.data}
             stops={settings.data.stops}
           />
+          {providers.data.length > 0 && (
+            <NewChats saved={settings.data} providers={providers.data} />
+          )}
         </>
       ) : failed.length > 0 ? (
         <div className="flex items-center gap-3">

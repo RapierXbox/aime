@@ -14,6 +14,7 @@ export default function SetUp({
   provider?: Provider;
   onSaved: (provider: Provider) => void;
   onCancel: () => void;
+  onBusyChange: (busy: boolean) => void;
 }) {
   const loggedIn = useAuthStore((it) => it.status === "loggedIn");
   const openSettings = useNavigationStore((it) => it.openSettings);

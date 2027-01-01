@@ -5,7 +5,7 @@ import DevicesSection from "./settings/DevicesSection";
 import ModelsSection from "./settings/ModelsSection";
 import SearchSection from "./settings/SearchSection";
 import SecuritySection from "./settings/SecuritySection";
-import { Separator } from "../ui/separator";
+
 import {
   DatabaseBackup,
   Gauge,
@@ -28,7 +28,7 @@ export type SettingsSection =
   | "search"
   | "security";
 
-const LoginPage: React.FC = () => {
+const Settings: React.FC = () => {
   const openSettings = useNavigationStore((state) => state.openSettings);
   const currentSection = useNavigationStore((state) => state.settings);
 
@@ -40,28 +40,30 @@ const LoginPage: React.FC = () => {
     throw new Error(`Invalid settings section: ${currentSection}`);
 
   return (
-    <div className="flex flex-1 min-h-0">
-      <div
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col sm:flex-row">
+      <nav
+        aria-label="Settings"
         id="sections"
-        className="flex flex-col pt-4 p-2 pl-1.5 w-40 overflow-scroll bg-muted-secondary"
+        className="flex shrink-0 gap-1 overflow-auto border-b border-border bg-muted-secondary p-2 mr-10 sm:mr-0 sm:w-44 sm:flex-col sm:border-r sm:border-b-0 sm:px-3 sm:py-6"
       >
         {SECTIONS.map((section) => (
           <button
             key={section.id}
             type="button"
             aria-current={section.id === currentSection ? "page" : undefined}
-            className="text-left text-sm font-heading hover:bg-muted aria-[current=page]:bg-muted rounded-sm p-1
-            py-2 text-secondary-foreground flex justify-start items-center gap-1 "
+            className="flex shrink-0 items-center gap-3 px-3 py-2.5 text-left font-heading text-sm text-secondary-foreground hover:bg-muted aria-[current=page]:bg-muted aria-[current=page]:font-medium"
             onClick={() => openSettings(section.id)}
           >
             <section.icon color="var(--muted-foreground)" size="16" />
             {section.name}
           </button>
         ))}
-      </div>
-      <Separator orientation="vertical" className="" />
-      <div className="flex flex-1 p-2 overflow-y-scroll flex-col items-center">
-        <div id="content" className="w-full max-w-[80ch]">
+      </nav>
+      <div
+        key={currentSection}
+        className="min-w-0 flex-1 overflow-y-auto p-5 sm:px-8 sm:py-7"
+      >
+        <div id="content" className="mx-auto w-full max-w-2xl">
           <CurrSectionComponent />
         </div>
       </div>
@@ -104,4 +106,4 @@ const SECTIONS: {
   },
 ];
 
-export default LoginPage;
+export default Settings;

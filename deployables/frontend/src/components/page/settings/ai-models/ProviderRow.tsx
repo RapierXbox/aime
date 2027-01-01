@@ -1,13 +1,19 @@
-import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Globe, Lock } from "lucide-react";
+import { Globe, Lock, Activity, Trash2, Pencil, LogIn } from "lucide-react";
 import {
   commands,
   type Model,
   type Provider,
   type ProviderKind,
 } from "@/bindings";
-import ConfirmButton from "@/components/ConfirmButton";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+  DialogTrigger,
+  DialogClose,
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { unwrap } from "@/lib/drafts";
 import { modelsQuery, routeOf } from "@/lib/models";
@@ -15,7 +21,7 @@ import { qk } from "@/lib/queryKeys";
 import { useAimeAction } from "@/lib/useAimeAction";
 import AiErrorText from "./AiErrorText";
 import InstallHint from "./InstallHint";
-import SetUp from "./SetUp";
+import ProviderDialog from "./ProviderDialog";
 
 /** What can be changed, nothing for those that are only on or off */
 const CHANGE: Partial<Record<ProviderKind, string>> = {
@@ -38,11 +44,12 @@ function worksText(models: Model[]) {
 
 const removeQuestion = ({ has_key }: Provider, stops: number) =>
   [
-    stops > 0 && `${count(stops, "stop")} of the slider will not be available.`,
+    stops > 0 &&
+      `${count(stops, "stop")} on the chat slider will become unavailable.`,
     has_key && "The key or login is deleted.",
   ]
     .filter(Boolean)
-    .join(" ") || "Remove it?";
+    .join(" ") || "You can add this provider again later.";
 
 export default function ProviderRow({
   provider,
@@ -57,7 +64,7 @@ export default function ProviderRow({
   const { id, kind } = provider;
   const { place, note } = routeOf(provider);
   const client = useQueryClient();
-  const [changing, setChanging] = useState(false);
+
   // shows what is known, only the button asks the provider
   const models = useQuery({ ...modelsQuery(id), enabled: false });
   const remove = useAimeAction(async () => {
@@ -71,40 +78,67 @@ export default function ProviderRow({
   return (
     <li
       aria-label={place}
-      className="flex flex-col gap-2 border-b border-border py-3"
+      className="flex flex-col gap-2 border-b border-border py-4"
     >
       <div className="flex flex-wrap items-center gap-2">
         <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <div className="flex min-w-40 flex-1 flex-col">
+        <div className="flex min-w-40 flex-1 flex-col gap-1 wrap-anywhere">
           <span className="text-sm font-medium">{place}</span>
           <span className="text-xs text-muted-foreground">{note}</span>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={models.isFetching}
-          onClick={() => void models.refetch()}
-        >
-          Check
-        </Button>
-        {change && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
-            aria-expanded={changing}
-            onClick={() => setChanging(!changing)}
+            disabled={models.isFetching}
+            onClick={() => void models.refetch()}
           >
-            {change}
+            <Activity /> Check
           </Button>
-        )}
-        <ConfirmButton
-          label="Remove"
-          question={removeQuestion(provider, stops)}
-          disabled={remove.disabled}
-          onConfirm={remove.run}
-        />
+          {change && (
+            <ProviderDialog provider={provider} onSaved={onSaved}>
+              <Button variant="outline" size="sm">
+                {kind === "ChatGpt" ? <LogIn /> : <Pencil />} {change}
+              </Button>
+            </ProviderDialog>
+          )}
+          <Dialog>
+            <DialogTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Remove ${place}`}
+                title="Remove"
+                disabled={remove.disabled}
+              >
+                <Trash2 />
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="rounded-none p-6 [&_button]:rounded-none">
+              <DialogTitle className="pr-5 wrap-anywhere">
+                Remove {place}?
+              </DialogTitle>
+              <DialogDescription>
+                {removeQuestion(provider, stops)}
+              </DialogDescription>
+              <div className="flex justify-end gap-2">
+                <DialogClose asChild>
+                  <Button variant="ghost">Cancel</Button>
+                </DialogClose>
+                <DialogClose asChild>
+                  <Button variant="destructive" onClick={remove.run}>
+                    <Trash2 /> Remove
+                  </Button>
+                </DialogClose>
+              </div>
+            </DialogContent>
+          </Dialog>
+        </div>
       </div>
-      <div aria-live="polite" className="text-xs text-muted-foreground">
+      <div
+        aria-live="polite"
+        className="pl-6 text-xs text-muted-foreground empty:hidden"
+      >
         {models.isFetching
           ? "Checking…"
           : !models.error && models.data && worksText(models.data)}
@@ -118,17 +152,6 @@ export default function ProviderRow({
         </>
       )}
       <AiErrorText error={remove.error} />
-      {changing && (
-        <SetUp
-          kind={kind}
-          provider={provider}
-          onSaved={(saved) => {
-            setChanging(false);
-            onSaved(saved);
-          }}
-          onCancel={() => setChanging(false)}
-        />
-      )}
     </li>
   );
 }

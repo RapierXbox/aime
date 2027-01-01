@@ -184,7 +184,7 @@ function App() {
         </SidebarInset>
       </SidebarProvider>
       <Dialog open={!!settings} onOpenChange={(open) => !open && closeSettings()}>
-        <DialogContent aria-describedby={undefined} className="flex h-[80vh] p-0 gap-0 rounded-none sm:max-w-3xl">
+        <DialogContent aria-describedby={undefined} className="flex h-[min(88vh,52rem)] gap-0 rounded-none p-0 sm:max-w-[min(56rem,calc(100%-2rem))]">
           <DialogTitle className="sr-only">Settings</DialogTitle>
           {/* Settings throws without a section; content stays mounted during the close animation */}
           {settings && <Settings />}

@@ -1,3 +1,4 @@
+import { ExternalLink } from "lucide-react";
 import { commands, type Provider } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { unwrap } from "@/lib/drafts";
@@ -10,13 +11,20 @@ const wasCancelled = (error: unknown) =>
 export default function ChatGptLogIn({
   onSaved,
   onCancel,
+  onBusyChange,
 }: {
   onSaved: (provider: Provider) => void;
   onCancel: () => void;
+  onBusyChange: (busy: boolean) => void;
 }) {
-  const logIn = useAimeAction(async () =>
-    onSaved(await unwrap(commands.aiChatgptLogIn())),
-  );
+  const logIn = useAimeAction(async () => {
+    onBusyChange(true);
+    try {
+      onSaved(await unwrap(commands.aiChatgptLogIn()));
+    } finally {
+      onBusyChange(false);
+    }
+  });
   const cancel = useAimeAction(() => unwrap(commands.aiChatgptCancel()));
 
   return (
@@ -38,9 +46,9 @@ export default function ChatGptLogIn({
           </Button>
         </div>
       ) : (
-        <div className="flex gap-2">
+        <div className="flex flex-row-reverse gap-2 border-t border-border pt-4">
           <Button size="sm" disabled={logIn.disabled} onClick={logIn.run}>
-            Continue with ChatGPT
+            <ExternalLink /> Continue with ChatGPT
           </Button>
           <Button variant="ghost" size="sm" onClick={onCancel}>
             Cancel

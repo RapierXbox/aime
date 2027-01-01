@@ -1,3 +1,4 @@
+import { Check, LoaderCircle } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { commands, type Provider, type ProviderKind } from "@/bindings";
 import { Button } from "@/components/ui/button";
@@ -41,7 +42,7 @@ const FORMS: Record<Exclude<ProviderKind, "ChatGpt">, Form> = {
   },
   Custom: {
     about:
-      "Any server with an OpenAI compatible API. Its address needs https, only a server in your own network can do without.",
+      "Connect to an OpenAI-compatible server. Use HTTPS unless the server is on your local network.",
     name: "optional",
     address: "required",
     key: "optional",
@@ -65,11 +66,13 @@ export default function ProviderForm({
   provider,
   onSaved,
   onCancel,
+  onBusyChange,
 }: {
   kind: Exclude<ProviderKind, "ChatGpt">;
   provider?: Provider;
   onSaved: (provider: Provider) => void;
   onCancel: () => void;
+  onBusyChange: (busy: boolean) => void;
 }) {
   const form = FORMS[kind];
   const [name, setName] = useState(provider?.name ?? "");
@@ -79,17 +82,22 @@ export default function ProviderForm({
   const moved = originOf(address) !== originOf(provider?.base_url ?? "");
 
   const save = useAimeAction(async () => {
-    const saved = await unwrap(
-      commands.aiSaveProvider({
-        id: provider?.id ?? null,
-        kind,
-        name: form.name ? name.trim() : PROVIDER_NAMES[kind],
-        base_url: address.trim() || null,
-        key: key.trim() || null,
-      }),
-    );
-    setKey("");
-    onSaved(saved);
+    onBusyChange(true);
+    try {
+      const saved = await unwrap(
+        commands.aiSaveProvider({
+          id: provider?.id ?? null,
+          kind,
+          name: form.name ? name.trim() : PROVIDER_NAMES[kind],
+          base_url: address.trim() || null,
+          key: key.trim() || null,
+        }),
+      );
+      setKey("");
+      onSaved(saved);
+    } finally {
+      onBusyChange(false);
+    }
   });
 
   const onSubmit = (event: FormEvent) => {
@@ -99,16 +107,17 @@ export default function ProviderForm({
 
   return (
     <form
-      className="flex w-full max-w-lg flex-col gap-3 text-sm"
+      className="flex w-full flex-col gap-5 text-sm [&_input]:h-10"
       onSubmit={onSubmit}
     >
       <p className="text-muted-foreground">{form.about}</p>
       {kind === "Ollama" && <InstallHint kind={kind} />}
       {form.name && (
-        <label className="flex flex-col gap-1">
+        <label className="flex flex-col gap-2">
           {labelOf("Name", form.name)}
           <Input
             autoComplete="off"
+            autoFocus
             maxLength={60}
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -116,9 +125,10 @@ export default function ProviderForm({
         </label>
       )}
       {form.address && (
-        <label className="flex flex-col gap-1">
+        <label className="flex flex-col gap-2">
           {labelOf("Address", form.address)}
           <Input
+            autoFocus={!form.name}
             required={form.address === "required"}
             autoComplete="off"
             autoCapitalize="off"
@@ -133,15 +143,16 @@ export default function ProviderForm({
           />
           {kind === "Custom" && (
             <span className="text-xs text-muted-foreground">
-              It ends in /v1 for most servers.
+              Most server addresses end in /v1.
             </span>
           )}
         </label>
       )}
       {form.key && (
-        <label className="flex flex-col gap-1">
+        <label className="flex flex-col gap-2">
           {labelOf(provider ? "New key" : "Key", form.key)}
           <Input
+            autoFocus={!form.address}
             type="password"
             required={form.key === "required"}
             autoComplete="off"
@@ -150,19 +161,29 @@ export default function ProviderForm({
           />
           <span className="text-xs text-muted-foreground">
             {!keyIsStored
-              ? "It is kept in the keyring of your system and not shown again."
+              ? "Your system keyring stores the key. You won’t see it again here."
               : moved
-                ? "This is another server, so enter its key again."
-                : "Leave it empty to keep the one you entered before."}
+                ? "The server changed. Enter its key again."
+                : "Leave blank to keep your current key."}
           </span>
         </label>
       )}
       <AiErrorText error={save.error} />
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={save.disabled}>
+      <div className="flex flex-row-reverse gap-2 border-t border-border pt-4">
+        <Button type="submit" disabled={save.disabled}>
+          {save.isPending ? (
+            <LoaderCircle className="animate-spin" />
+          ) : (
+            <Check />
+          )}
           {provider || form.key ? "Save" : `Use ${PROVIDER_NAMES[kind]}`}
         </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={save.isPending}
+          onClick={onCancel}
+        >
           Cancel
         </Button>
       </div>

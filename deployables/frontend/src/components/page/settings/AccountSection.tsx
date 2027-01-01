@@ -55,8 +55,8 @@ const EmailAccEntry: React.FC<{ acc: ListEmailEntry }> = ({ acc }) => {
         </div>
         {acc.signed_out && (
           <p role="alert" className="text-xs text-destructive">
-            Signed out, the stored login could not be read. Your mail stays here.
-            Sign in as {acc.name} to sync and send again.
+            Signed out, the stored login could not be read. Your mail stays
+            here. Sign in as {acc.name} to sync and send again.
           </p>
         )}
 
@@ -99,8 +99,8 @@ const AccountSettings: React.FC = () => {
   const email_accs = useAccounts();
 
   return (
-    <section className="flex flex-col gap-2 w-full">
-      <span className="text-2xl font-heading">Account</span>
+    <section className="flex w-full flex-col gap-3">
+      <h1 className="mb-3 font-heading text-2xl font-medium">Account</h1>
       <AimeGate>
         <AimeProfile />
       </AimeGate>

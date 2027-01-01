@@ -22,6 +22,7 @@ vi.mock("@/bindings", () => ({
     aiSettings: vi.fn(),
     aiModels: vi.fn(),
     aiSaveProvider: vi.fn(),
+    aiDeleteProvider: vi.fn(),
     aiSaveSettings: vi.fn(),
   },
 }));
@@ -81,6 +82,7 @@ it("saves a key, forgets it, checks it and fills the slider", async () => {
   });
 
   await user.click(await screen.findByRole("button", { name: /Anthropic/ }));
+  screen.getByRole("dialog", { name: "Add Anthropic" });
   const field = screen.getByLabelText<HTMLInputElement>(/^Key/);
   expect(field.type).toBe("password");
   await user.type(field, "sk-secret");
@@ -138,4 +140,32 @@ it("saves every change of the slider, and takes it back if that fails", async ()
     /local database/,
   );
   await screen.findByText("2 stops");
+});
+
+it("filters configured providers and clears the key when going back", async () => {
+  const user = userEvent.setup();
+  show([ANTHROPIC], SLIDER);
+  const add = await screen.findByRole("button", { name: "Add provider" });
+  await user.click(add);
+  expect(screen.queryByRole("button", { name: /Anthropic/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /OpenAI, API key/ }));
+  await user.type(screen.getByLabelText(/^Key/), "temporary");
+  await user.click(screen.getByRole("button", { name: "Back to providers" }));
+  await user.click(screen.getByRole("button", { name: /Google/ }));
+  expect(screen.getByLabelText<HTMLInputElement>(/^Key/).value).toBe("");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(add));
+});
+
+it("names the provider and affected stops before removal", async () => {
+  const user = userEvent.setup();
+  show([ANTHROPIC], SLIDER);
+  await user.click(
+    await screen.findByRole("button", { name: "Remove Anthropic" }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Remove Anthropic?" });
+  expect(dialog.textContent).toContain("2 stops");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(commands.aiDeleteProvider).not.toHaveBeenCalled();
 });
