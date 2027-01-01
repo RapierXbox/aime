@@ -23,6 +23,7 @@ fn cost(method: &str) -> u32 {
         }
         "gmail.users.drafts.create" | "gmail.users.drafts.delete" => 10,
         "gmail.users.drafts.update" => 15,
+        "gmail.users.messages.batchModify" => 50,
         "gmail.users.messages.get" | "gmail.users.drafts.get" => 60,
         "gmail.users.drafts.send" => 100,
         _ => {
@@ -361,6 +362,10 @@ pub(super) mod tests {
         assert_eq!(charged!(users().history_list("me"), doit), 2);
         assert_eq!(charged!(users().messages_list("me"), doit), 5);
         assert_eq!(charged!(users().messages_get("me", "m"), doit), 60);
+        let modify = users().messages_modify(Default::default(), "me", "m");
+        assert_eq!(charged!(modify, doit), 5);
+        let batch = users().messages_batch_modify(Default::default(), "me");
+        assert_eq!(charged!(batch, doit), 50);
         assert_eq!(charged!(users().drafts_list("me"), doit), 5);
         assert_eq!(charged!(users().drafts_get("me", "d"), doit), 60);
         assert_eq!(charged!(users().drafts_delete("me", "d"), doit), 10);

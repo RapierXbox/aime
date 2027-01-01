@@ -3,6 +3,8 @@
 //! The model names mails and drafts by their number in the chat (`m3`, `d1`), so it can only touch what
 //! the chat has shown it, and never learns ids or accounts it could mix up.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
@@ -35,6 +37,8 @@ const MAX_MAIL: usize = 8_000;
 const MAX_READ: usize = 24_000;
 const MAX_MAILS: usize = 10;
 const MAX_LISTED: usize = 50;
+/// What Gmail takes in one request
+const MAX_MARKED: usize = 1000;
 /// Pages of 100 that are looked through for unread mail
 // ponytail: walks the pages of the mail list, a query of its own if old unread mail matters
 const MAX_PAGES: u32 = 20;
@@ -57,7 +61,13 @@ pub trait Mailbox: Send + Sync {
         fields: DraftFields,
     ) -> std::result::Result<Draft, AppError>;
     async fn send_draft(&self, draft: &Draft) -> std::result::Result<Draft, AppError>;
-    async fn set_read(&self, mail: &MailRef, read: bool) -> std::result::Result<(), AppError>;
+    /// All of them or none, they are one request
+    async fn set_read(
+        &self,
+        account_id: i64,
+        ids: &[String],
+        read: bool,
+    ) -> std::result::Result<(), AppError>;
 }
 
 /// The same way the buttons of the app go, so everything that shows mail hears about it
@@ -101,9 +111,13 @@ impl Mailbox for AppHandle {
         drafts::send_draft(id, draft.revision, self.state(), self.state(), self.clone()).await
     }
 
-    async fn set_read(&self, mail: &MailRef, read: bool) -> std::result::Result<(), AppError> {
-        let (account_id, id) = (mail.account_id.clone(), mail.message_id.clone());
-        email::set_message_read(account_id, id, read, self.state(), self.clone()).await
+    async fn set_read(
+        &self,
+        account_id: i64,
+        ids: &[String],
+        read: bool,
+    ) -> std::result::Result<(), AppError> {
+        email::set_messages_read(account_id, ids, read, &self.state(), self).await
     }
 }
 
@@ -404,14 +418,28 @@ impl Action {
     pub fn targets(&self) -> Vec<u32> {
         match self {
             Self::MarkRead(it) => it.mails.iter().map(|it| it.0).collect(),
-            _ => vec![],
+            Self::ListMail(_)
+            | Self::ReadMail(_)
+            | Self::ShowMails(_)
+            | Self::SuggestDirections(_)
+            | Self::ReadDraft(_)
+            | Self::CreateDraft(_)
+            | Self::EditDraft(_)
+            | Self::SendDraft(_) => vec![],
         }
     }
 
     pub fn options(&self) -> Value {
         match self {
             Self::MarkRead(it) => json!({ "read": it.read }),
-            _ => json!({}),
+            Self::ListMail(_)
+            | Self::ReadMail(_)
+            | Self::ShowMails(_)
+            | Self::SuggestDirections(_)
+            | Self::ReadDraft(_)
+            | Self::CreateDraft(_)
+            | Self::EditDraft(_)
+            | Self::SendDraft(_) => json!({}),
         }
     }
 }
@@ -458,13 +486,19 @@ impl Tools<'_> {
                 })
             }
             Action::MarkRead(it) => {
-                self.mails(&it.mails).await?;
+                self.to_mark(it).await?;
                 Some(View::MarkRead {
                     mails: action.targets(),
                     read: it.read,
                 })
             }
-            _ => None,
+            Action::ListMail(_)
+            | Action::ReadMail(_)
+            | Action::ShowMails(_)
+            | Action::SuggestDirections(_)
+            | Action::ReadDraft(_)
+            | Action::CreateDraft(_)
+            | Action::EditDraft(_) => None,
         })
     }
 
@@ -484,19 +518,7 @@ impl Tools<'_> {
             }
             Action::CreateDraft(it) => self.create_draft(it).await,
             Action::EditDraft(it) => self.edit_draft(it).await,
-            Action::MarkRead(it) => {
-                let mails = self.mails(&it.mails).await?;
-                for mail in &mails {
-                    self.mailbox
-                        .set_read(mail, it.read)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                Ok(Outcome {
-                    output: "Done.".into(),
-                    view: self.preview(action).await?,
-                })
-            }
+            Action::MarkRead(it) => self.mark_read(it).await,
             Action::SendDraft(it) => self.send_draft(it, approved).await,
         }
     }
@@ -509,6 +531,53 @@ impl Tools<'_> {
                 found.ok_or_else(|| format!("There is no mail m{} in this chat.", id.0))
             })
             .collect()
+    }
+
+    async fn to_mark(&self, it: &MarkRead) -> Result<Vec<MailRef>> {
+        if it.mails.is_empty() || it.mails.len() > MAX_MARKED {
+            return Err(format!("Mark 1 to {MAX_MARKED} mails at once."));
+        }
+        self.mails(&it.mails).await
+    }
+
+    /// One request per account. If only some of them work, the view has just the mails that changed.
+    async fn mark_read(&self, it: &MarkRead) -> Result<Outcome> {
+        let mut accounts = BTreeMap::<i64, Vec<MailRef>>::new();
+        for mail in self.to_mark(it).await? {
+            let account = mail
+                .account_id
+                .parse()
+                .map_err(|_| "The account is gone.")?;
+            accounts.entry(account).or_default().push(mail);
+        }
+
+        let (mut marked, mut problems) = (Vec::new(), Vec::new());
+        for (account, mails) in accounts {
+            let ids: Vec<_> = mails.iter().map(|it| it.message_id.clone()).collect();
+            let numbers = mails.iter().map(|it| it.n);
+            match self.mailbox.set_read(account, &ids, it.read).await {
+                Ok(()) => marked.extend(numbers),
+                // the answer can get lost after Gmail did it
+                Err(e) => problems.push(format!("Not confirmed for {}: {e}.", names(numbers))),
+            }
+        }
+        if marked.is_empty() {
+            return Err(problems.join(" "));
+        }
+        let done = match problems.is_empty() {
+            true => "Done.".into(),
+            false => format!("Only done for {}.", names(marked.iter().copied())),
+        };
+        Ok(Outcome {
+            output: std::iter::once(done)
+                .chain(problems)
+                .collect::<Vec<_>>()
+                .join(" "),
+            view: Some(View::MarkRead {
+                mails: marked,
+                read: it.read,
+            }),
+        })
     }
 
     /// With its fields as the model left them
@@ -852,6 +921,14 @@ impl Tools<'_> {
     }
 }
 
+/// `m1, m2`
+fn names(mails: impl Iterator<Item = u32>) -> String {
+    mails
+        .map(|n| format!("m{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn suggest(it: &SuggestDirections) -> Result<Outcome> {
     if !(2..=4).contains(&it.directions.len()) {
         return Err("Suggest 2 to 4 directions.".into());
@@ -1026,4 +1103,55 @@ pub fn line(text: Option<&str>, max: usize) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     first_chars(&contain(&text), max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The smallest input a schema allows
+    fn example(schema: &Value) -> Value {
+        if let Some(allowed) = schema["enum"].as_array() {
+            return allowed[0].clone();
+        }
+        match schema["type"].as_str().unwrap() {
+            "object" => schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| key.as_str().unwrap())
+                .map(|key| (key.to_owned(), example(&schema["properties"][key])))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            "array" => json!([example(&schema["items"])]),
+            // also fine as an id
+            "string" => json!("1"),
+            "integer" => json!(1),
+            "boolean" => json!(true),
+            other => panic!("no example for {other}"),
+        }
+    }
+
+    #[test]
+    fn every_tool_takes_what_its_schema_says() {
+        for spec in specs() {
+            let mut all = spec.schema.clone();
+            let keys = spec.schema["properties"].as_object().unwrap().keys();
+            all["required"] = keys.cloned().collect();
+            for schema in [&spec.schema, &all] {
+                let input = example(schema).to_string();
+                let parsed = Action::parse(spec.name, &input);
+                assert!(parsed.is_ok(), "{} {input}: {parsed:?}", spec.name);
+            }
+            // what is required there is required here
+            for key in spec.schema["required"].as_array().unwrap() {
+                let mut input = example(&spec.schema);
+                input.as_object_mut().unwrap().remove(key.as_str().unwrap());
+                let parsed = Action::parse(spec.name, &input.to_string());
+                // the draft is written without a text then, that is harmless
+                let optional = spec.name == "create_draft" && key == "body";
+                assert_eq!(parsed.is_err(), !optional, "{} without {key}", spec.name);
+            }
+        }
+    }
 }

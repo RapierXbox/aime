@@ -6,7 +6,9 @@ use std::{
 
 use base64::prelude::*;
 use base64::Engine;
-use google_gmail1::api::{MessagePartBody, MessagePartHeader, ModifyMessageRequest};
+use google_gmail1::api::{
+    BatchModifyMessagesRequest, MessagePartBody, MessagePartHeader, ModifyMessageRequest,
+};
 use google_gmail1::{
     api::MessagePart,
     hyper_rustls::HttpsConnector,
@@ -341,28 +343,38 @@ impl GmailClient {
     }
 
     /// Gmail first, so a failure leaves the local state matching the server.
-    pub async fn set_read(&self, msg_id: &str, read: bool) -> Result<(), AppError> {
+    /// Up to 1000 mails in one request
+    pub async fn set_read(&self, msg_ids: &[String], read: bool) -> Result<(), AppError> {
         let unread = Some(vec!["UNREAD".to_owned()]);
-        let request = if read {
-            ModifyMessageRequest {
-                remove_label_ids: unread,
-                ..Default::default()
-            }
-        } else {
-            ModifyMessageRequest {
-                add_label_ids: unread,
-                ..Default::default()
-            }
+        let (add_label_ids, remove_label_ids) = match read {
+            true => (None, unread),
+            false => (unread, None),
         };
-        self.client
-            .users()
-            .messages_modify(request, "me", msg_id)
-            .add_scope("https://www.googleapis.com/auth/gmail.modify")
-            // setting a label twice changes nothing, so retrying is safe
-            .delegate(&mut self.quota.retrying(None).await)
-            .doit()
-            .await?;
-        self.repo.set_unread(msg_id, !read).await
+        let scope = "https://www.googleapis.com/auth/gmail.modify";
+        let users = self.client.users();
+        // setting a label twice changes nothing, so retrying is safe
+        let mut retrying = self.quota.retrying(None).await;
+        match msg_ids {
+            // cheaper, and tells if the mail is gone
+            [msg_id] => {
+                let request = ModifyMessageRequest {
+                    add_label_ids,
+                    remove_label_ids,
+                };
+                let call = users.messages_modify(request, "me", msg_id);
+                call.add_scope(scope).delegate(&mut retrying).doit().await?;
+            }
+            _ => {
+                let request = BatchModifyMessagesRequest {
+                    add_label_ids,
+                    remove_label_ids,
+                    ids: Some(msg_ids.to_vec()),
+                };
+                let call = users.messages_batch_modify(request, "me");
+                call.add_scope(scope).delegate(&mut retrying).doit().await?;
+            }
+        }
+        self.repo.set_unread(msg_ids, !read).await
     }
 }
 
@@ -581,7 +593,7 @@ mod tests {
         for sql in [
             "INSERT INTO email_accounts (id, email, account_name, account_config) VALUES (1, 'a@b.c', 'test', '{}')",
             "INSERT INTO labels (account_id, id, name, type) VALUES (1, 'UNREAD', 'UNREAD', 'system')",
-            "INSERT INTO messages (account_id, provider_msg_id) VALUES (1, 'm')",
+            "INSERT INTO messages (account_id, provider_msg_id) VALUES (1, 'm'), (1, 'n')",
             "INSERT INTO message_has_label (account_id, provider_msg_id, label_id) VALUES (1, 'm', 'UNREAD')",
         ] {
             sqlx::query(sql).execute(&db).await.unwrap();
@@ -590,6 +602,10 @@ mod tests {
             (400, "{}".into()),
             (200, "{}".into()),
             (200, "{}".into()),
+            // a batch has no body
+            (204, String::new()),
+            (400, "{}".into()),
+            (204, String::new()),
         ])
         .await;
         let client = GmailClient::new(1, db.clone(), "a@b.c".into(), gmail);
@@ -600,12 +616,21 @@ mod tests {
                 .unwrap()
         };
 
-        assert!(client.set_read("m", true).await.is_err());
+        let one = ["m".to_owned()];
+        assert!(client.set_read(&one, true).await.is_err());
         assert_eq!(unread().await, 1);
-        client.set_read("m", true).await.unwrap();
+        client.set_read(&one, true).await.unwrap();
         assert_eq!(unread().await, 0);
-        client.set_read("m", false).await.unwrap();
+        client.set_read(&one, false).await.unwrap();
         assert_eq!(unread().await, 1);
+
+        let all = ["m", "n", "gone"].map(String::from);
+        client.set_read(&all, false).await.unwrap();
+        assert_eq!(unread().await, 2);
+        assert!(client.set_read(&all, true).await.is_err());
+        assert_eq!(unread().await, 2);
+        client.set_read(&all, true).await.unwrap();
+        assert_eq!(unread().await, 0);
     }
 
     fn leaf(mime_type: &str, data: Option<Vec<u8>>) -> MessagePart {

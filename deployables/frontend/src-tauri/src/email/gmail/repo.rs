@@ -409,17 +409,21 @@ impl GmailRepo {
         .await?)
     }
 
-    pub async fn set_unread(&self, msg_id: &str, unread: bool) -> Result<(), AppError> {
+    /// Mails that are gone by now are left out
+    pub async fn set_unread(&self, msg_ids: &[String], unread: bool) -> Result<(), AppError> {
         let sql = if unread {
             "INSERT INTO message_has_label (account_id, provider_msg_id, label_id)
-             VALUES (?, ?, 'UNREAD') ON CONFLICT DO NOTHING"
+             SELECT account_id, provider_msg_id, 'UNREAD' FROM messages
+             WHERE account_id = ? AND provider_msg_id IN (SELECT value FROM json_each(?))
+             ON CONFLICT DO NOTHING"
         } else {
             "DELETE FROM message_has_label
-             WHERE account_id = ? AND provider_msg_id = ? AND label_id = 'UNREAD'"
+             WHERE account_id = ? AND label_id = 'UNREAD'
+                AND provider_msg_id IN (SELECT value FROM json_each(?))"
         };
         sqlx::query(sql)
             .bind(self.account_id)
-            .bind(msg_id)
+            .bind(serde_json::json!(msg_ids).to_string())
             .execute(&self.db_pool)
             .await?;
         Ok(())

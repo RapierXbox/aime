@@ -15,8 +15,8 @@ use tokio::{net::TcpListener, time::sleep};
 use super::{
     agent::Agent,
     chat::{
-        Chat, ChatMessage, ChatStatus, MailRef, ModelChoice, NewPart, PermissionMode, ToolCall,
-        ToolState, View,
+        Chat, ChatMessage, ChatStatus, ModelChoice, NewPart, PermissionMode, ToolCall, ToolState,
+        View,
     },
     provider::{NewProvider, ProviderKind, Providers},
     store::Store,
@@ -143,11 +143,15 @@ impl Mailbox for FakeMailbox {
         Ok(draft.clone())
     }
 
-    async fn set_read(&self, mail: &MailRef, read: bool) -> Result<(), AppError> {
+    /// Only the first account is connected
+    async fn set_read(&self, account: i64, ids: &[String], read: bool) -> Result<(), AppError> {
+        if account != 1 {
+            return Err(AppError::AccountNotFound);
+        }
         self.did
             .lock()
             .unwrap()
-            .push(format!("{} read {read}", mail.message_id));
+            .push(format!("{} read {read}", ids.join("+")));
         Ok(())
     }
 }
@@ -391,6 +395,49 @@ async fn changes_wait_for_the_user_or_are_refused() {
     let chat = world.rested(&id).await;
     assert_eq!(chat.summary.status, ChatStatus::Idle);
     assert!(world.did().is_empty());
+}
+
+#[tokio::test]
+async fn only_what_was_marked_counts_as_marked() {
+    let world = World::new().await;
+    for sql in [
+        "INSERT INTO email_accounts (id, email, account_name, account_config) VALUES (2, 'work@example.com', 'work', '{}')",
+        "INSERT INTO labels (account_id, id, name, type) VALUES (2, 'INBOX', 'INBOX', 'system')",
+        "INSERT INTO messages (account_id, provider_msg_id, internal_date) VALUES (2, 'other', 500)",
+        "INSERT INTO message_has_label (account_id, provider_msg_id, label_id) VALUES (2, 'other', 'INBOX')",
+    ] {
+        sqlx::query(sql).execute(&world.db).await.unwrap();
+    }
+    let mark = |mails: Value| ("mark_read", json!({ "mails": mails, "read": true }));
+
+    // nothing to agree to
+    world.model.calls(&[
+        ("list_mail", json!({ "mailbox": "inbox" })),
+        mark(json!([])),
+    ]);
+    world.model.calls(&[mark(json!(["m1", "m3", "m2"]))]);
+    let id = world.send(None, "Mark all", PermissionMode::Ask).await;
+    world.rested(&id).await;
+    assert!(world.model.result("c1").contains("Mark 1 to"));
+
+    world.model.calls(&[mark(json!(["m3"]))]);
+    world.agent.answer_approval(&id, "c0", true).await.unwrap();
+    let chat = world.rested(&id).await;
+    assert_eq!(world.did(), ["new+old read true"]);
+    assert_eq!(
+        world.model.result("c0"),
+        "Only done for m1, m2. Not confirmed for m3: Account not found for id."
+    );
+    let call = only_call(&chat.messages[2]);
+    assert_eq!(call.state, ToolState::Done);
+    assert!(matches!(&call.view, Some(View::MarkRead { mails, .. }) if *mails == [1, 2]));
+
+    // none of them is a failure
+    world.model.says("That did not work.");
+    world.agent.answer_approval(&id, "c0", true).await.unwrap();
+    let chat = world.rested(&id).await;
+    let call = only_call(&chat.messages[3]);
+    assert!(matches!(call.state, ToolState::Failed { .. }));
 }
 
 #[tokio::test]

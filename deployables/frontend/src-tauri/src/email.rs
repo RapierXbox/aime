@@ -392,16 +392,26 @@ pub async fn set_message_read(
     let id = account_id
         .parse::<i64>()
         .map_err(|_| crate::AppError::ParseAccountID)?;
+    set_messages_read(id, &[provider_msg_id], read, &email_mng, &app).await
+}
 
-    let client: Arc<gmail::GmailClient> = email_mng
-        .inner()
-        .get_client(id)
+/// All of one account, in one request
+pub async fn set_messages_read(
+    account_id: i64,
+    provider_msg_ids: &[String],
+    read: bool,
+    email_mng: &EmailManager,
+    app: &AppHandle,
+) -> Result<(), AppError> {
+    let client = email_mng
+        .get_client(account_id)
         .await
         .ok_or(AppError::AccountNotFound)?;
 
-    client.set_read(&provider_msg_id, read).await?;
+    client.set_read(provider_msg_ids, read).await?;
+    let account_id = account_id.to_string();
     emit_invalidations(
-        &app,
+        app,
         vec![
             InvalidateEvent::ListMessages {
                 account_id: account_id.clone(),

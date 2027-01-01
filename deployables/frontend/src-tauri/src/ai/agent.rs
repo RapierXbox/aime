@@ -737,10 +737,8 @@ fn changed_mails<'a>(history: impl DoubleEndedIterator<Item = &'a ChatMessage>) 
         .take_while(|it| it.role == Role::Assistant)
         .flat_map(ChatMessage::calls)
         .filter(|it| it.state == ToolState::Done)
-        .map(|it| match &it.view {
-            Some(View::MarkRead { mails, .. }) => mails.len(),
-            _ => 0,
-        })
+        .filter_map(|it| Action::parse(&it.name, &it.input).ok())
+        .map(|it| it.targets().len())
         .sum()
 }
 
@@ -1147,8 +1145,9 @@ mod tests {
         let mark = |n: usize, state| {
             let mut part = call(None, state);
             if let Part::Tool(call) = &mut part {
-                let mails = (0..n as u32).collect();
-                call.view = Some(View::MarkRead { mails, read: true });
+                let mails: Vec<_> = (0..n).collect();
+                call.name = "mark_read".into();
+                call.input = json!({ "mails": mails, "read": true }).to_string();
             }
             part
         };
